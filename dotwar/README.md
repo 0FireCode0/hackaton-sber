@@ -29,6 +29,23 @@ flutter run -d macos
 - `.github/workflows/dotwar-windows.yml` собирает установщик Windows x64 через Inno Setup. Результат публикуется артефактом GitHub Actions.
 - Для macOS установщик содержит приложение и ярлык `Applications`. Для распространения за пределами этого Mac можно подписать его Developer ID и нотарифицировать.
 
+### Linux x86_64
+
+Из `dotwar/` запустите `bash tools/release/build-linux.sh` обычным пользователем. Для сборки Flutter нужны Clang с LLVM и LLD, CMake, Ninja, `pkg-config` и заголовки GTK 3. Для упаковки нужны `appimagetool`, `appstreamcli`, `desktop-file-validate`, `rpmbuild`, `makepkg` с `fakeroot`, GNU `tar`, `xz` и `ar`. Если `appimagetool` скачан отдельно, передайте его абсолютный путь через `APPIMAGETOOL`.
+
+Чтобы упаковать сборку с другой машины, задайте `DOTWAR_LINUX_BUNDLE` путём к `build/linux/x64/release/bundle` от `flutter build linux --release`. Для совместимости с Ubuntu 24.04 собирайте сам Flutter-комплект на Ubuntu 24.04, а не на системе с более новой glibc.
+
+Артефакты появятся в `release/`. Выберите один установщик:
+
+| Формат | Установка или запуск из `dotwar/` |
+| --- | --- |
+| AppImage | `chmod +x release/DotWar-*.AppImage`, затем запустите файл; без FUSE добавьте `--appimage-extract-and-run` |
+| DEB | `sudo apt install ./release/dotwar_*.deb` |
+| RPM (Fedora) | `sudo dnf install ./release/dotwar-*.rpm` |
+| Arch Linux | `sudo pacman -U ./release/dotwar-*.pkg.tar.zst` |
+
+После установки приложение доступно из меню или по команде `dotwar`. AppImage использует GTK 3 и графические библиотеки системы. Файл `release/ru.dotwar.dotwar.appdata.xml` — метаданные AppStream, а не установщик.
+
 ## Сервер
 
 Внутри `dotwar/core` выполните `dart pub get` и `dart run bin/server.dart`. Для Linux-релиза нужен Dart 3.11+, `clang` и средства сборки C++. Команда `dart build cli -t bin/server.dart` создаёт комплект `bundle/` с исполняемым файлом и библиотекой. Оба каталога `bin/` и `lib/` нужно сохранить рядом в `/opt/dotwar/`.
