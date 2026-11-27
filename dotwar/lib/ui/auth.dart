@@ -1,9 +1,9 @@
 import 'dart:convert';
 import 'dart:ui' as ui;
 
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../services/session.dart';
 import 'design.dart';
@@ -112,12 +112,15 @@ class _AuthPageState extends State<AuthPage> {
     final p = Palette.of(context);
     final register = _mode == AuthMode.register,
         recover = _mode == AuthMode.recover;
-    final compact = MediaQuery.sizeOf(context).height < 720;
+    final width = MediaQuery.sizeOf(context).width;
+    final height = MediaQuery.sizeOf(context).height;
+    final desktop = width >= 800;
+    final compact = height < 720;
     return Scaffold(
       body: PageBody(
         desktopAside: const BrandShowcase(),
-        bottom: compact ? 8 : 20,
-        top: headerInset(context),
+        bottom: desktop ? 16 : compact ? 8 : 20,
+        top: desktop ? headerInset(context) : 18,
         children: [
           Brand(
             caption: 'Стратегия начинается с точки',
@@ -127,13 +130,13 @@ class _AuthPageState extends State<AuthPage> {
               widget.session.toggleTheme,
             ),
           ),
-          SizedBox(height: compact ? 22 : 68),
+          SizedBox(height: desktop ? 58 : compact ? 22 : 43),
           title(switch (_mode) {
             AuthMode.login => 'Вход',
             AuthMode.register => 'Регистрация',
             AuthMode.recover => 'Восстановление',
-          }),
-          SizedBox(height: compact ? 16 : 43),
+          }, fontSize: desktop ? 32.0 : 29.0),
+          SizedBox(height: desktop ? 43 : compact ? 16 : 32),
           AutofillGroup(
             child: Column(
               children: [
@@ -145,7 +148,7 @@ class _AuthPageState extends State<AuthPage> {
                       : Icons.mail_outline_rounded,
                 ),
                 if (register) ...[
-                  SizedBox(height: compact ? 9 : 16),
+                  SizedBox(height: desktop ? 16 : compact ? 9 : 16),
                   Field(
                     _email,
                     'Почта',
@@ -154,10 +157,10 @@ class _AuthPageState extends State<AuthPage> {
                   ),
                 ],
                 if (recover) ...[
-                  SizedBox(height: compact ? 9 : 16),
+                  SizedBox(height: desktop ? 16 : compact ? 9 : 16),
                   Field(_code, 'Код восстановления', Icons.key_rounded),
                 ],
-                SizedBox(height: compact ? 9 : 16),
+                SizedBox(height: desktop ? 16 : compact ? 9 : 16),
                 Field(
                   _password,
                   recover ? 'Новый пароль' : 'Пароль',
@@ -179,7 +182,9 @@ class _AuthPageState extends State<AuthPage> {
             ),
           ),
           SizedBox(
-            height: compact
+            height: desktop
+                ? 40
+                : compact
                 ? 14
                 : register || recover
                 ? 32
@@ -270,25 +275,20 @@ class _ProfileFormState extends State<ProfileForm> {
 
   Future<void> _pick() async {
     try {
-      final file = await openFile(
-        acceptedTypeGroups: const [
-          XTypeGroup(
-            label: 'Изображение',
-            extensions: ['png', 'jpg', 'jpeg', 'webp'],
-            uniformTypeIdentifiers: ['public.image'],
-          ),
-        ],
+      final picker = ImagePicker();
+      final XFile? file = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 160,
+        maxHeight: 160,
+        imageQuality: 90,
       );
       if (file == null) return;
-      if (await file.length() > 12 * 1024 * 1024) {
+      final bytes = await file.readAsBytes();
+      if (bytes.length > 12 * 1024 * 1024) {
         if (mounted) toast(context, 'Выберите изображение до 12 МБ');
         return;
       }
-      final codec = await ui.instantiateImageCodec(
-        await file.readAsBytes(),
-        targetWidth: 160,
-        targetHeight: 160,
-      );
+      final codec = await ui.instantiateImageCodec(bytes);
       final frame = await codec.getNextFrame();
       final data = await frame.image.toByteData(format: ui.ImageByteFormat.png);
       frame.image.dispose();
@@ -317,14 +317,16 @@ class _ProfileFormState extends State<ProfileForm> {
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(context);
+    final width = MediaQuery.sizeOf(context).width;
     final compact = MediaQuery.sizeOf(context).height < 720;
+    final desktop = width >= 800;
     return Scaffold(
       appBar: widget.setup
           ? null
           : AppBar(title: const Text('Редактирование профиля')),
       body: PageBody(
         desktopAside: widget.setup ? const BrandShowcase() : null,
-        bottom: compact ? 8 : 20,
+        bottom: desktop ? 16 : compact ? 8 : 20,
         top: widget.setup ? headerInset(context) : 12,
         children: [
           if (widget.setup) ...[
@@ -336,17 +338,17 @@ class _ProfileFormState extends State<ProfileForm> {
                 widget.session.toggleTheme,
               ),
             ),
-            SizedBox(height: compact ? 20 : 58),
-            title('Настройка профиля', fontSize: 27),
+            SizedBox(height: desktop ? 58 : compact ? 20 : 40),
+            title('Настройка профиля', fontSize: desktop ? 32 : 27),
             const SizedBox(height: 8),
-            muted(context, 'Заполните данные один раз', center: true, size: 16),
-            SizedBox(height: compact ? 14 : 27),
+            muted(context, 'Заполните данные один раз', center: true, size: desktop ? 17 : 16),
+            SizedBox(height: desktop ? 27 : compact ? 14 : 20),
           ],
           Center(
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                Avatar(value: _avatar, size: compact ? 94 : 136),
+                Avatar(value: _avatar, size: desktop ? 156 : compact ? 94 : 136),
                 Positioned(
                   right: -3,
                   bottom: 0,
@@ -370,7 +372,7 @@ class _ProfileFormState extends State<ProfileForm> {
               ],
             ),
           ),
-          SizedBox(height: compact ? 14 : 27),
+          SizedBox(height: desktop ? 27 : compact ? 14 : 22),
           Field(
             _name,
             'Никнейм',
@@ -382,15 +384,15 @@ class _ProfileFormState extends State<ProfileForm> {
                 valueListenable: _name,
                 builder: (context, value, _) => Text(
                   '${value.text.runes.length} / 16',
-                  style: TextStyle(color: p.muted, fontSize: 12),
+                  style: TextStyle(color: p.muted, fontSize: desktop ? 14 : 12),
                 ),
               ),
             ),
           ),
-          SizedBox(height: compact ? 15 : 31),
+          SizedBox(height: desktop ? 31 : compact ? 15 : 24),
           const Text(
             'Общение в игре',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: 12),
           Panel(

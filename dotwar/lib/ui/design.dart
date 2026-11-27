@@ -182,12 +182,14 @@ class ActionButton extends StatelessWidget {
     this.icon,
     this.secondary = false,
     this.height = 57,
+    this.isDestructive = false,
   });
   final String label;
   final VoidCallback? action;
   final IconData? icon;
   final bool secondary;
   final double height;
+  final bool isDestructive;
   @override
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
@@ -217,7 +219,9 @@ class ActionButton extends StatelessWidget {
           ? OutlinedButton(
               onPressed: action,
               style: style.copyWith(
-                foregroundColor: WidgetStatePropertyAll(palette.ink),
+                foregroundColor: isDestructive
+                    ? WidgetStatePropertyAll(palette.red)
+                    : WidgetStatePropertyAll(palette.ink),
                 side: WidgetStatePropertyAll(
                   BorderSide(color: palette.line, width: 1.2),
                 ),
@@ -300,8 +304,6 @@ class PageBody extends StatelessWidget {
                 context,
               ).copyWith(scrollbars: false),
               child: CustomScrollView(
-                keyboardDismissBehavior:
-                    ScrollViewKeyboardDismissBehavior.onDrag,
                 slivers: [
                   SliverPadding(
                     padding: EdgeInsets.fromLTRB(
@@ -326,14 +328,62 @@ class PageBody extends StatelessWidget {
           ),
         );
         if (!desktop) return content;
+        final p = Palette.of(context);
         return Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 1100),
-            child: Row(
-              children: [
-                Expanded(child: desktopAside!),
-                Expanded(child: content),
-              ],
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(28),
+                  border: Border.all(color: p.line, width: 1.2),
+                  gradient: p.dark
+                      ? LinearGradient(
+                          colors: [
+                            p.bg.withValues(alpha: .95),
+                            p.bg.withValues(alpha: .7),
+                          ],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        )
+                      : LinearGradient(
+                          colors: [
+                            p.tile.withValues(alpha: .5),
+                            p.bg.withValues(alpha: .9),
+                          ],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 340,
+                      decoration: BoxDecoration(
+                        color: p.dark
+                            ? p.bg.withValues(alpha: .35)
+                            : p.tile.withValues(alpha: .7),
+                        borderRadius: const BorderRadius.only(
+                          topLeft: Radius.circular(28),
+                          bottomLeft: Radius.circular(28),
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(28),
+                        child: Center(child: desktopAside!),
+                      ),
+                    ),
+                    VerticalDivider(width: 1, thickness: 1, color: p.line),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: content,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         );
@@ -456,36 +506,48 @@ class Field extends StatefulWidget {
 class _FieldState extends State<Field> {
   bool _show = false;
   @override
-  Widget build(BuildContext context) => TextField(
-    controller: widget.controller,
-    keyboardType: widget.type,
-    obscureText: widget.password && !_show,
-    autocorrect: !widget.password,
-    enableSuggestions: !widget.password,
-    onSubmitted: widget.onSubmit == null ? null : (_) => widget.onSubmit!(),
-    inputFormatters: [
-      if (widget.maxLength != null)
-        LengthLimitingTextInputFormatter(widget.maxLength),
-    ],
-    decoration: InputDecoration(
-      hintText: widget.label,
-      prefixIcon: Padding(
-        padding: const EdgeInsets.only(left: 9, right: 8),
-        child: Icon(widget.icon, size: 23),
-      ),
-      suffixIcon: widget.password
-          ? IconButton(
-              tooltip: _show ? 'Скрыть пароль' : 'Показать пароль',
-              onPressed: () => setState(() => _show = !_show),
-              icon: Icon(
-                _show
-                    ? Icons.visibility_off_outlined
-                    : Icons.visibility_outlined,
-                size: 21,
-              ),
-            )
-          : widget.trailing,
-    ),
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: widget.controller,
+    builder: (context, value, _) {
+      final hasText = value.text.isNotEmpty;
+      return TextField(
+        controller: widget.controller,
+        keyboardType: widget.type,
+        obscureText: widget.password && !_show,
+        autocorrect: !widget.password,
+        enableSuggestions: !widget.password,
+        onSubmitted: widget.onSubmit == null ? null : (_) => widget.onSubmit!(),
+        inputFormatters: [
+          if (widget.maxLength != null)
+            LengthLimitingTextInputFormatter(widget.maxLength),
+        ],
+        decoration: InputDecoration(
+          hintText: widget.label,
+          prefixIcon: Padding(
+            padding: const EdgeInsets.only(left: 9, right: 8),
+            child: Icon(widget.icon, size: 23),
+          ),
+          suffixIcon: widget.password && hasText
+              ? IconButton(
+                  tooltip: _show ? 'Скрыть пароль' : 'Показать пароль',
+                  onPressed: () => setState(() => _show = !_show),
+                  iconSize: 22,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 36,
+                    height: 36,
+                  ),
+                  icon: Icon(
+                    _show
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 22,
+                  ),
+                )
+              : widget.trailing,
+        ),
+      );
+    },
   );
 }
 

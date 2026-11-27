@@ -72,9 +72,9 @@ class _LocalSetupState extends State<LocalSetup> {
     appBar: AppBar(title: const Text('На одном устройстве')),
     body: PageBody(
       desktopAside: const BrandShowcase(),
-      bottom: 12,
+      bottom: 20,
       children: [
-        const SizedBox(height: 13),
+        const SizedBox(height: 18),
         SegmentedButton<bool>(
           segments: const [
             ButtonSegment(value: false, label: Text('Вместе')),
@@ -83,15 +83,15 @@ class _LocalSetupState extends State<LocalSetup> {
           selected: {_bot},
           onSelectionChanged: (values) => setState(() => _bot = values.single),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 18),
         BoardSize(_size, (value) => setState(() => _size = value)),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
         if (_bot) ...[
           const Text(
             'Сложность',
-            style: TextStyle(fontWeight: FontWeight.w700),
+            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
           ),
-          const SizedBox(height: 9),
+          const SizedBox(height: 12),
           SegmentedButton<int>(
             segments: const [
               ButtonSegment(value: 0, label: Text('Лёгкий')),
@@ -114,10 +114,10 @@ class _LocalSetupState extends State<LocalSetup> {
                 setState(() => _seats = values.single),
           ),
         ],
-        const SizedBox(height: 14),
+        const SizedBox(height: 18),
         Field(_first, 'Игрок 1', Icons.person_outline_rounded, maxLength: 16),
         if (!_bot) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Field(
             _second,
             'Имя второго игрока',
@@ -126,7 +126,7 @@ class _LocalSetupState extends State<LocalSetup> {
           ),
         ],
         if (!_bot && _seats == 3) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Field(
             _third,
             'Имя третьего игрока',
@@ -135,7 +135,7 @@ class _LocalSetupState extends State<LocalSetup> {
           ),
         ],
         const Spacer(),
-        const SizedBox(height: 14),
+        const SizedBox(height: 18),
         ActionButton('Начать игру', _start, icon: Icons.play_arrow_rounded),
       ],
     ),
@@ -260,15 +260,23 @@ class _LobbyPageState extends State<LobbyPage> {
 
   Future<void> _open(Json room) async {
     if (!mounted) return;
+    final rated = room['rated'] == true;
     await pushPage(
       context,
       MatchPage.network(
         room,
         _client,
-        mode: room['rated'] == true ? 'Рейтинговая игра' : _mode,
+        mode: rated ? 'Рейтинговая игра' : _mode,
         record: widget.lan
             ? (game, id) => recordMatch(widget.session, game, id, _mode)
-            : (game, id) => widget.session.refreshProfile(),
+            : (game, id) async {
+                await widget.session.recordLocalGame({
+                  'id': id,
+                  'mode': rated ? 'Рейтинговая' : 'Через интернет',
+                  'game': game.toJson(),
+                });
+                await widget.session.refreshProfile();
+              },
       ),
     );
     if (mounted) await _refresh();
@@ -395,7 +403,7 @@ class _LobbyPageState extends State<LobbyPage> {
     ),
     body: PageBody(
       fill: false,
-      maxWidth: 520,
+      maxWidth: 560,
       children: [
         if (!widget.lan && _client == null) ...[
           const SizedBox(height: 35),

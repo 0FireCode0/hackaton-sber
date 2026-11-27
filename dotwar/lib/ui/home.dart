@@ -48,8 +48,8 @@ class HomePage extends StatelessWidget {
               () => pushPage(context, SettingsPage(session)),
             ),
           ),
-          const Spacer(flex: 3),
           if (!desktop) ...[
+            const Spacer(flex: 2),
             Center(child: Mark(size: compact ? 73 : 96)),
             SizedBox(height: compact ? 23 : 44),
             title('Твой ход.\nТвоя территория.', fontSize: compact ? 27 : 30),
@@ -60,7 +60,21 @@ class HomePage extends StatelessWidget {
               center: true,
               size: 16,
             ),
-            const Spacer(flex: 4),
+            const Spacer(flex: 3),
+          ] else ...[
+            const Spacer(flex: 1),
+            Center(child: Mark(size: 120)),
+            SizedBox(height: 28),
+            title('Твой ход.\nТвоя территория.', fontSize: 36),
+            const SizedBox(height: 14),
+            muted(
+              context,
+              'Захватывайте территории и играйте с друзьями',
+              center: true,
+              size: 17,
+            ),
+            const SizedBox(height: 10),
+            const Spacer(flex: 1),
           ],
           ActionButton(
             'Играть',
@@ -94,7 +108,7 @@ class HomePage extends StatelessWidget {
               ),
             ],
           ),
-          if (desktop) const Spacer(flex: 3),
+          if (desktop) const Spacer(flex: 1),
         ],
       ),
     );
@@ -210,6 +224,32 @@ class ModesSheet extends StatelessWidget {
 class SettingsPage extends StatelessWidget {
   const SettingsPage(this.session, {super.key});
   final Session session;
+  Future<void> _confirmLogout(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Выйти из аккаунта'),
+        content: const Text('Вы уверены, что хотите выйти?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: TextButton.styleFrom(foregroundColor: Palette.of(ctx).red),
+            child: const Text('Выйти'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && context.mounted) {
+      await session.logout();
+      if (context.mounted) {
+        Navigator.popUntil(context, (route) => route.isFirst);
+      }
+    }
+  }
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: session,
@@ -230,14 +270,10 @@ class SettingsPage extends StatelessWidget {
           const SizedBox(height: 23),
           ActionButton(
             'Выйти из аккаунта',
-            () async {
-              await session.logout();
-              if (context.mounted) {
-                Navigator.popUntil(context, (route) => route.isFirst);
-              }
-            },
+            () => _confirmLogout(context),
             secondary: true,
             icon: Icons.logout_rounded,
+            isDestructive: true,
           ),
         ],
       ),
