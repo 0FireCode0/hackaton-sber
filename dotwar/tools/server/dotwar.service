@@ -1,0 +1,23 @@
+[Unit]
+Description=DotWar game backend
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=dotwar
+WorkingDirectory=/var/lib/dotwar
+Environment=DOTWAR_BIND=127.0.0.1
+Environment=DOTWAR_PORT=8844
+Environment=DOTWAR_STATE=/var/lib/dotwar/state.json
+ExecStart=/opt/dotwar/bin/server
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

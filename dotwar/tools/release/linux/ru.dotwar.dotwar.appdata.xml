@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>ru.dotwar.dotwar</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>DotWar</name>
+  <developer id="ru.dotwar">
+    <name>DotWar project</name>
+  </developer>
+  <summary>Territory capture game</summary>
+  <summary xml:lang="ru">Игра о захвате территорий</summary>
+  <description>
+    <p>Connect dots to enclose territory and capture your opponents' dots. Play against a bot or with friends on the same device, on a local network or online.</p>
+    <p xml:lang="ru">Соединяйте точки, чтобы окружать территории и захватывать точки соперников. Играйте с ботом или с друзьями на одном устройстве, по локальной сети или через интернет.</p>
+  </description>
+  <launchable type="desktop-id">ru.dotwar.dotwar.desktop</launchable>
+  <url type="homepage">https://github.com/0FireCode0/hackaton-sber</url>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "$APPDIR/opt/dotwar/dotwar" "$@"

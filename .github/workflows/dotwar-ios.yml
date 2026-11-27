@@ -1,0 +1,31 @@
+name: DotWar unsigned iOS build
+on:
+  workflow_dispatch:
+  push:
+    branches: [R-branch]
+    paths: ['.github/workflows/dotwar-ios.yml', 'dotwar/ios/**', 'dotwar/lib/**', 'dotwar/core/**', 'dotwar/native/**', 'dotwar/pubspec.*', 'main.cpp']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      FLUTTER_SWIFT_PACKAGE_MANAGER: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.6'
+          channel: stable
+      - name: Build unsigned iPhone app
+        working-directory: dotwar
+        run: |
+          flutter pub get
+          bash tools/release/build-local.sh ios
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DotWar-iOS-unsigned
+          path: dotwar/release/DotWar-iOS-unsigned.ipa
+          if-no-files-found: error

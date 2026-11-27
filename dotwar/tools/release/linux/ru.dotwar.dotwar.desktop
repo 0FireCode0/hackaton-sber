@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DotWar
+Comment=Territory capture game
+Comment[ru]=Игра о захвате территорий
+Exec=dotwar
+Icon=ru.dotwar.dotwar
+Terminal=false
+Categories=Game;StrategyGame;

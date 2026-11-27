@@ -202,9 +202,10 @@ bool boundary_enters_interior(const Boundary& proposed, const Territory& old,
 
 using Board = std::array<std::array<unsigned char, kMaxN + 1>, kMaxN + 1>;
 
-const char* read_proposed(Input& input, const Board& board, Boundary& walls) {
-    const auto count = input.number();
-    const Point first = input.point();
+template <class NextPoint>
+const char* check_proposed(std::size_t count, NextPoint next_point,
+                           const Board& board, Boundary& walls) {
+    const Point first = next_point();
     Point previous = first;
     std::array<Mask, kMaxN + 1> seen{};
     unsigned colors = 0;
@@ -219,7 +220,7 @@ const char* read_proposed(Input& input, const Board& board, Boundary& walls) {
 
     visit(first);
     for (std::size_t i = 1; i < count; ++i) {
-        const Point current = input.point();
+        const Point current = next_point();
         if (!are_neighbors(previous, current)) {
             return "Not neighbors";
         }
@@ -235,14 +236,53 @@ const char* read_proposed(Input& input, const Board& board, Boundary& walls) {
     if ((colors & kEmpty) != 0) {
         return "No point";
     }
-    if (colors == (kRed | kBlack)) {
+    if ((colors & (colors - 1)) != 0) {
         return "Different colors";
     }
     return self_intersection ? "Self-intersection" : nullptr;
 }
 
+const char* check_regions(const Boundary& proposed, Mask width,
+                          const std::vector<Territory>& territories,
+                          const std::vector<FaceRow>& existing_faces,
+                          std::vector<std::size_t>& captured) {
+    Interior interior{};
+    for (int y = proposed.first_row; y < proposed.end_row; ++y) {
+        interior[y] = interior_faces(proposed.rows[y], width);
+    }
+
+    bool inside = false;
+    for (std::size_t index = 0; index < territories.size(); ++index) {
+        const auto& old = territories[index];
+        const FaceRow* faces = existing_faces.data() + old.offset;
+        const auto height = old.end_row - old.first_row;
+        const auto new_rows = interior.begin() + old.first_row;
+        const bool same_span = old.first_row == proposed.first_row &&
+                               old.end_row == proposed.end_row;
+
+        // Equal interiors identify the same wall regardless of start or direction.
+        if (same_span && std::equal(faces, faces + height, new_rows)) {
+            return "Duplicate";
+        }
+        if (inside) {
+            continue;
+        }
+        if (old.first_row >= proposed.first_row && old.end_row <= proposed.end_row &&
+            std::equal(faces, faces + height, new_rows,
+                       [](const FaceRow& old_row, const FaceRow& new_row) {
+                           return old_row.is_subset_of(new_row);
+                       })) {
+            captured.push_back(index + 1);
+        } else {
+            inside = boundary_enters_interior(proposed, old, faces);
+        }
+    }
+    return inside ? "Inside" : nullptr;
+}
+
 }  // namespace
 
+#ifndef DOTWAR_GEOMETRY_LIBRARY
 int main(int argc, char* argv[]) {
     if (argc > 1 && std::freopen(argv[1], "r", stdin) == nullptr) {
         std::perror(argv[1]);
@@ -288,49 +328,15 @@ int main(int argc, char* argv[]) {
     }
 
     Boundary proposed;
-    if (const char* error = read_proposed(input, board, proposed)) {
+    const auto count = input.number();
+    if (const char* error = check_proposed(count, [&] { return input.point(); }, board, proposed)) {
         std::puts(error);
         return 0;
     }
 
-    Interior interior{};
-    for (int y = proposed.first_row; y < proposed.end_row; ++y) {
-        interior[y] = interior_faces(proposed.rows[y], board_width);
-    }
-
     std::vector<std::size_t> captured;
-    bool inside = false;
-    for (std::size_t index = 0; index < territories.size(); ++index) {
-        const auto& old = territories[index];
-        const FaceRow* faces = existing_faces.data() + old.offset;
-        const auto height = old.end_row - old.first_row;
-        const auto new_rows = interior.begin() + old.first_row;
-        const bool same_span = old.first_row == proposed.first_row &&
-                               old.end_row == proposed.end_row;
-
-        // A simple polygon is the closure of its interior triangles.
-        // Equal interiors identify the same wall regardless of start or direction.
-        if (same_span && std::equal(faces, faces + height, new_rows)) {
-            std::puts("Duplicate");
-            return 0;
-        }
-        if (inside) {
-            continue;
-        }
-
-        if (old.first_row >= proposed.first_row && old.end_row <= proposed.end_row &&
-            std::equal(faces, faces + height, new_rows,
-                       [](const FaceRow& old_row, const FaceRow& new_row) {
-                           return old_row.is_subset_of(new_row);
-                       })) {
-            captured.push_back(index + 1);
-        } else {
-            inside = boundary_enters_interior(proposed, old, faces);
-        }
-    }
-
-    if (inside) {
-        std::puts("Inside");
+    if (const char* error = check_regions(proposed, board_width, territories, existing_faces, captured)) {
+        std::puts(error);
         return 0;
     }
     std::puts("OK");
@@ -339,3 +345,4 @@ int main(int argc, char* argv[]) {
     }
     std::putchar('\n');
 }
+#endif

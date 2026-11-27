@@ -1,0 +1,17 @@
+.DS_Store
+.dart_tool/
+.packages
+.pub/
+.pub-cache/
+/build/
+/coverage/
+/release/
+/outputs/
+/ios/Flutter/ephemeral/
+**/Flutter/ephemeral/
+.flutter-plugins-dependencies
+.idea/
+*.iml
+*.swp
+.gradle/
+.kotlin/
