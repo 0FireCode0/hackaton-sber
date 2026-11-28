@@ -571,8 +571,23 @@ class _BoardPainter extends CustomPainter {
           ..strokeJoin = StrokeJoin.round,
       );
     }
-    for (var id = 0; id < game.colors.length; id++) {
-      final color = game.colors[id];
+    // The server tracks who controls each dot. The board shows who placed it.
+    final placedColors = List<int>.of(game.colors);
+    for (final move in game.moves) {
+      final vertex = move['vertex'];
+      final player = move['player'];
+      if (vertex is int &&
+          vertex >= 0 &&
+          vertex < placedColors.length &&
+          placedColors[vertex] != 0 &&
+          player is int &&
+          player >= 0 &&
+          player < game.players.length) {
+        placedColors[vertex] = player + 1;
+      }
+    }
+    for (var id = 0; id < placedColors.length; id++) {
+      final color = placedColors[id];
       if (color != 0) {
         canvas.drawCircle(
           at(id),

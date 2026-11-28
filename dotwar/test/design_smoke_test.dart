@@ -1,11 +1,15 @@
+import 'dart:ui' as ui;
+
 import 'package:dotwar/main.dart';
 import 'package:dotwar/services/session.dart';
+import 'package:dotwar/ui/design.dart';
 import 'package:dotwar/ui/home.dart';
 import 'package:dotwar/ui/match.dart';
 import 'package:dotwar_core/client.dart';
 import 'package:dotwar_core/game.dart';
 import 'package:dotwar_core/server.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void setScreen(WidgetTester tester, Size screen) {
@@ -133,5 +137,48 @@ void main() {
       find.text('Для отправки запроса нужно подключение к интернету'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('a captured dot keeps its placement color in saved games', (
+    tester,
+  ) async {
+    final saved = Game(4, ['Чёрные', 'Красные']);
+    const wall = [0, 1, 2, 7, 12, 11, 10, 5];
+    for (final vertex in [...wall, 6]) {
+      saved.colors[vertex] = 1;
+    }
+    saved.territories.add(Territory(0, wall, 8));
+    saved.moves.add({'player': 1, 'vertex': 6});
+    final key = GlobalKey();
+    const palette = Palette(false);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: palette.theme,
+        home: Center(
+          child: RepaintBoundary(
+            key: key,
+            child: SizedBox.square(
+              dimension: 200,
+              child: GameBoard(Game.fromJson(saved.toJson())),
+            ),
+          ),
+        ),
+      ),
+    );
+    final render =
+        key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+    final dot = await tester.runAsync(() async {
+      final image = await render.toImage();
+      try {
+        final rgba = (await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        ))!;
+        return rgba.getUint32((56 * image.width + 56) * 4);
+      } finally {
+        image.dispose();
+      }
+    });
+    final red = palette.player(1).toARGB32();
+    expect(dot, ((red & 0x00ffffff) << 8) | 0xff);
   });
 }
