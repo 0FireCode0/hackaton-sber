@@ -24,6 +24,7 @@ class Session extends ChangeNotifier {
   String? startupError;
   Timer? _connectionTimer;
   Future<bool>? _connectionProbe;
+  Future<Json>? _deviceProbe;
   Future<void> _writes = Future.value();
   bool _disposed = false;
 
@@ -33,6 +34,42 @@ class Session extends ChangeNotifier {
   String get label => profile?['name'] as String? ?? '';
   String get key => client.endpoint?.toString() ?? 'local';
   Json get _tokens => object(settings['tokens'] ?? {});
+  String? _storedToken(String key) =>
+      (settings['tokens'] as Map?)?[key] as String?;
+
+  String? get _historyOwner {
+    final endpoint = _remote?.endpoint;
+    final owner = settings['onlineHistoryOwner'] as String?;
+    if (endpoint == null ||
+        owner == null ||
+        !owner.startsWith('$endpoint#') ||
+        _storedToken(endpoint.toString()) == null) {
+      return null;
+    }
+    return owner;
+  }
+
+  bool _rememberHistoryOwner(DotWarClient target, Json? account) {
+    if (target != _remote || account == null) return false;
+    final owner = '${target.endpoint}#${account['id']}';
+    if (settings['onlineHistoryOwner'] == owner) return false;
+    settings['onlineHistoryOwner'] = owner;
+    return true;
+  }
+
+  DotWarClient? _historyRemote(String? owner) {
+    final remote = _remote;
+    if (_disposed ||
+        owner == null ||
+        owner != _historyOwner ||
+        remote == null ||
+        client != remote ||
+        remote.token == null ||
+        remote.token != _storedToken(remote.endpoint.toString())) {
+      return null;
+    }
+    return remote;
+  }
 
   Future<void> initialize() async {
     try {
@@ -74,7 +111,7 @@ class Session extends ChangeNotifier {
   }
 
   Future<Json?> _restore(DotWarClient target) async {
-    target.token = _tokens[target.endpoint?.toString() ?? 'local'] as String?;
+    target.token = _storedToken(target.endpoint?.toString() ?? 'local');
     if (target.token == null) return null;
     try {
       return object((await target.call('/profile'))['profile']);
@@ -85,21 +122,35 @@ class Session extends ChangeNotifier {
     }
   }
 
-  Future<void> _activateOffline() async {
-    var localProfile = await _restore(_device);
-    if (localProfile == null) {
-      final knownName = settings['lastOnlineName'] as String?;
-      final guest = await _local.startDeviceSession(
-        knownName == null || knownName.isEmpty ? 'Игрок 1' : knownName,
-        settings['deviceProfileId'] as String?,
-      );
-      _device.token = guest['token'] as String;
-      localProfile = object(guest['profile']);
-      final tokens = _tokens..['local'] = _device.token;
-      settings['tokens'] = tokens;
-      settings['deviceProfileId'] = localProfile['id'];
-      await _persist();
+  Future<Json> _deviceProfile() async {
+    if (_deviceProbe case final Future<Json> pending) return pending;
+    final request = _restoreDeviceProfile();
+    _deviceProbe = request;
+    try {
+      return await request;
+    } finally {
+      _deviceProbe = null;
     }
+  }
+
+  Future<Json> _restoreDeviceProfile() async {
+    final existing = await _restore(_device);
+    if (existing != null) return existing;
+    final knownName = settings['lastOnlineName'] as String?;
+    final guest = await _local.startDeviceSession(
+      knownName == null || knownName.isEmpty ? 'Игрок 1' : knownName,
+      settings['deviceProfileId'] as String?,
+    );
+    _device.token = guest['token'] as String;
+    final localProfile = object(guest['profile']);
+    settings['tokens'] = _tokens..['local'] = _device.token;
+    settings['deviceProfileId'] = localProfile['id'];
+    await _persist();
+    return localProfile;
+  }
+
+  Future<void> _activateOffline() async {
+    final localProfile = await _deviceProfile();
     if (_disposed) return;
     client = _device;
     profile = localProfile;
@@ -126,7 +177,8 @@ class Session extends ChangeNotifier {
   Future<bool> _probe(DotWarClient remote, {required bool interactive}) async {
     // Keep an offline player on their current screen if they have not signed
     // in online yet. Online-only actions explicitly request a connection.
-    if (!interactive && _tokens[remote.endpoint.toString()] == null) {
+    final endpoint = remote.endpoint.toString();
+    if (!interactive && _storedToken(endpoint) == null) {
       return false;
     }
     try {
@@ -136,12 +188,19 @@ class Session extends ChangeNotifier {
           health['lan'] == true) {
         return false;
       }
+      final token = _storedToken(endpoint);
       final remoteProfile = await _restore(remote);
-      if (_disposed || !interactive && remoteProfile == null) return false;
+      if (_disposed ||
+          token != _storedToken(endpoint) ||
+          !interactive && remoteProfile == null) {
+        return false;
+      }
       client = remote;
       profile = remoteProfile;
       _rememberName();
+      if (_rememberHistoryOwner(remote, remoteProfile)) await _persist();
       _notify();
+      _syncHistoryOnConnect();
       return true;
     } on ApiError {
       return false;
@@ -202,11 +261,26 @@ class Session extends ChangeNotifier {
     final tokens = _tokens
       ..[target.endpoint?.toString() ?? 'local'] = target.token;
     settings['tokens'] = tokens;
-    if (client == target) profile = object(credentials['profile']);
+    final account = object(credentials['profile']);
+    if (client == target) profile = account;
+    _rememberHistoryOwner(target, account);
     _rememberName();
     await _persist();
     _notify();
+    if (target == _remote) _syncHistoryOnConnect();
     return credentials['recovery'] as String?;
+  }
+
+  Future<void> confirmEmail(String challengeId, String code) async {
+    final target = client;
+    final response = await target.call('/profile/email/confirm', {
+      'challengeId': challengeId,
+      'code': code,
+    });
+    if (client == target) {
+      profile = object(response['profile']);
+      _notify();
+    }
   }
 
   Future<void> saveProfile(
@@ -236,15 +310,127 @@ class Session extends ChangeNotifier {
     }
   }
 
-  Future<void> recordLocalGame(Json data) async {
-    final target = client;
+  Future<Json> _callDeviceHistory(String route, Json data, String? owner) async {
+    Future<Json> call() => _local.dispatch(
+      route,
+      data,
+      _device.token,
+      localHistoryOwner: owner,
+    );
     try {
-      await target.call('/history/local', data);
+      return await call();
     } on ApiError catch (error) {
-      if (target.endpoint == null || error.status < 500) rethrow;
-      if (client == target) await _activateOffline();
-      await _device.call('/history/local', data);
+      if (error.status != 401) rethrow;
+      await _deviceProfile();
+      return call();
     }
+  }
+
+  Future<List<Json>> _deviceHistory(String? owner) async =>
+      ((await _callDeviceHistory('/history', {}, owner))['history'] as List)
+          .cast<Json>()
+          .toList();
+
+  Future<void> _uploadHistory(String owner, Iterable<Json> records) async {
+    for (final record in records) {
+      final remote = _historyRemote(owner);
+      if (remote == null) return;
+      try {
+        await remote.call('/history/local', record);
+      } on ApiError catch (error) {
+        // These games are already durable on this device. Reconcile again when
+        // the account reconnects or its history is read.
+        if (error.status == 401 || error.status >= 500) return;
+      }
+    }
+  }
+
+  void _syncHistoryOnConnect() {
+    final owner = _historyOwner;
+    if (owner == null ||
+        _storedToken('local') == null && settings['deviceProfileId'] == null) {
+      return;
+    }
+    unawaited(_syncAfterConnect(owner));
+  }
+
+  Future<void> _syncAfterConnect(String owner) async {
+    try {
+      final local = await _deviceHistory(owner);
+      final remote = _historyRemote(owner);
+      if (local.isEmpty || remote == null) return;
+      final result = await remote.call('/history');
+      final ids = {for (final item in result['history'] as List) item['id']};
+      await _uploadHistory(owner, local.where((item) => !ids.contains(item['id'])));
+    } on ApiError {
+      // The account will reconcile next time it reads history.
+    } on FileSystemException {
+      // Leave the existing archive intact if device credentials cannot be saved.
+    }
+  }
+
+  Future<Json> loadHistory() async {
+    final owner = _historyOwner;
+    final offline = client == _device;
+    final device = offline ? await _deviceHistory(null) : const <Json>[];
+    final scoped = owner == null ? const <Json>[] : await _deviceHistory(owner);
+    final remote = _historyRemote(owner);
+    List<Json> canonical = const [];
+    String? notice;
+    if (owner != null) {
+      if (remote == null) {
+        notice = 'Сервер недоступен. Показана история на этом устройстве.';
+      } else {
+        try {
+          canonical = ((await remote.call('/history'))['history'] as List)
+              .cast<Json>();
+        } on ApiError catch (error) {
+          notice = '${error.message}. Показана история на этом устройстве.';
+        }
+      }
+    }
+    if (owner != _historyOwner || offline != (client == _device)) {
+      return loadHistory();
+    }
+    final byId = <String, Json>{
+      for (final item in device) item['id'] as String: item,
+      for (final item in scoped) item['id'] as String: item,
+      for (final item in canonical) item['id'] as String: item,
+    };
+    if (owner != null && remote != null && notice == null) {
+      final ids = {for (final item in canonical) item['id']};
+      unawaited(_uploadHistory(
+        owner,
+        scoped.where((item) => !ids.contains(item['id'])),
+      ));
+    }
+    final sorted = [
+      for (final item in byId.values)
+        (
+          DateTime.tryParse(item['time'] as String? ?? '')
+                  ?.microsecondsSinceEpoch ??
+              0,
+          item,
+        ),
+    ]..sort((a, b) => b.$1.compareTo(a.$1));
+    return {
+      'history': [for (final entry in sorted) entry.$2],
+      if (notice != null) 'notice': notice,
+    };
+  }
+
+  Future<void> Function(Json) captureLocalGameRecorder() {
+    final owner = _historyOwner;
+    return (data) => _recordLocalGame(data, owner);
+  }
+
+  Future<void> _recordLocalGame(Json data, String? owner) async {
+    final record = {
+      ...data,
+      'time': data['time'] ?? DateTime.now().toUtc().toIso8601String(),
+    };
+    await _callDeviceHistory('/history/local', record, owner);
+    if (owner != null) await _uploadHistory(owner, [record]);
   }
 
   Future<void> logout() async {
@@ -255,9 +441,15 @@ class Session extends ChangeNotifier {
       /* Clear the local session even without a network. */
     }
     final tokens = _tokens..remove(target.endpoint?.toString() ?? 'local');
+    final remote = _remote;
+    if (remote != null) {
+      tokens.remove(remote.endpoint.toString());
+      remote.token = null;
+    }
     settings['tokens'] = tokens;
+    settings.remove('onlineHistoryOwner');
     target.token = null;
-    if (client == target) profile = null;
+    if (client == target || client == remote) profile = null;
     await _persist();
     _notify();
   }

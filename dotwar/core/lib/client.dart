@@ -13,8 +13,10 @@ class DotWarClient {
   final _http = HttpClient()..connectionTimeout = const Duration(seconds: 4);
 
   Future<Json> call(String route, [Json data = const {}]) async {
+    final authorization = token;
     final localServer = local;
-    if (localServer != null) return localServer.dispatch(route, data, token);
+    if (localServer != null)
+      return localServer.dispatch(route, data, authorization);
     final api = endpoint!;
     final path = api.path.endsWith('/')
         ? api.path.substring(0, api.path.length - 1)
@@ -25,7 +27,8 @@ class DotWarClient {
           .openUrl(route == '/health' ? 'GET' : 'POST', url)
           .timeout(const Duration(seconds: 6));
       request.followRedirects = false;
-      if (token != null) request.headers.set('authorization', 'Bearer $token');
+      if (authorization != null)
+        request.headers.set('authorization', 'Bearer $authorization');
       if (route != '/health') {
         request.headers.contentType = ContentType.json;
         request.write(jsonEncode(data));
@@ -50,6 +53,8 @@ class DotWarClient {
         );
       return json;
     } on SocketException {
+      throw const ApiError('Нет связи с сервером', 503);
+    } on HttpException {
       throw const ApiError('Нет связи с сервером', 503);
     } on HandshakeException {
       throw const ApiError('Не удалось установить защищённое соединение', 503);

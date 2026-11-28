@@ -7,6 +7,7 @@ import 'package:dotwar_core/server.dart';
 import 'package:flutter/material.dart';
 
 import 'design.dart';
+import 'replay.dart';
 import 'turn_settings.dart';
 
 class MatchPage extends StatefulWidget {
@@ -34,7 +35,7 @@ class MatchPage extends StatefulWidget {
   final Json? room;
   final DotWarClient? remote;
   final String mode;
-  final Future<void> Function(Game game, String id)? record;
+  final Future<void> Function(Game game, String id, String? time)? record;
   @override
   State<MatchPage> createState() => _MatchPageState();
 }
@@ -47,6 +48,7 @@ class _MatchPageState extends State<MatchPage> {
   Future<bool>? _reportTask;
   int? _secondsLeft;
   int _serverTimeOffset = 0;
+  late int? _botLevel = widget.bot;
   late final _demoLevels = List<int>.of(widget.demoLevels!);
   final _demoFrames = <Game>[];
   int _demoIndex = 0, _demoDelay = 1000;
@@ -59,7 +61,7 @@ class _MatchPageState extends State<MatchPage> {
   bool get _demo => widget.demoLevels != null;
   int get _seat => (_room?['player'] as int?) ?? 0;
   bool get _botTurn =>
-      widget.bot != null && _game?.active == 1 && _game?.finished == false;
+      _botLevel != null && _game?.active == 1 && _game?.finished == false;
   bool get _myTurn =>
       !_demo &&
       _game != null &&
@@ -73,8 +75,8 @@ class _MatchPageState extends State<MatchPage> {
     _game = widget.initialGame;
     if (_room?['game'] != null) _game = Game.fromJson(object(_room!['game']));
     _syncServerTime(_room);
-    _secondsLeft = _game?.secondsRemaining(_clockNow);
-    if (_game?.turnSeconds != 0 || _online) {
+    if (!_demo) _secondsLeft = _game?.secondsRemaining(_clockNow);
+    if (_online || (!_demo && (_game?.turnSeconds ?? 0) > 0)) {
       _clockTimer = Timer.periodic(
         const Duration(milliseconds: 200),
         (_) => _tickClock(),
@@ -201,7 +203,7 @@ class _MatchPageState extends State<MatchPage> {
           game.pass();
         case 'end':
           game.proposeEnd(game.active);
-          if (widget.bot != null) game.answerEnd(1 - game.active, true);
+          if (_botLevel != null) game.answerEnd(1 - game.active, true);
         case 'accept':
           game.answerEnd(
             ((game.endRequestedBy ?? 0) + 1) % game.players.length,
@@ -221,10 +223,43 @@ class _MatchPageState extends State<MatchPage> {
     }
   }
 
+  Future<void> _botSettings() async {
+    var selected = _botLevel!;
+    final level = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Сложность бота'),
+        content: BotDifficultyField(
+          'Сложность',
+          selected,
+          (level) => selected = level,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, selected),
+            child: const Text('Готово'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || level == null || _game!.finished || level == _botLevel) {
+      return;
+    }
+    setState(() => _botLevel = level);
+    _scheduleBot();
+  }
+
   void _scheduleBot() {
     _botTimer?.cancel();
     final game = _game;
-    if (game == null || !_botTurn || game.endRequestedBy != null) return;
+    final level = _botLevel;
+    if (game == null || level == null || !_botTurn || game.endRequestedBy != null) {
+      return;
+    }
     final turn = game.moves.length;
     _botTimer = Timer(const Duration(milliseconds: 360), () {
       if (!mounted ||
@@ -236,7 +271,7 @@ class _MatchPageState extends State<MatchPage> {
       }
       if (_tickClock()) return;
       try {
-        game.playBot(widget.bot!, _random, player: 1);
+        game.playBot(level, _random, player: 1);
         setState(() => _secondsLeft = game.secondsRemaining(_clockNow));
         _saveFinished();
         _scheduleBot();
@@ -255,9 +290,10 @@ class _MatchPageState extends State<MatchPage> {
 
   Future<bool> _writeReport() async {
     try {
-      await Future<void>.sync(
-        () => widget.record!(_game!, _room?['id'] as String? ?? _localId),
-      );
+      final id =
+          _room?['archiveId'] as String? ?? _room?['id'] as String? ?? _localId;
+      final time = _room?['finishedAt'] as String?;
+      await Future<void>.sync(() => widget.record!(_game!, id, time));
       _reported = true;
       return true;
     } catch (e) {
@@ -438,6 +474,10 @@ class _MatchPageState extends State<MatchPage> {
             const SizedBox(height: 30),
             title('Комната ${_room!['id']}'),
             const SizedBox(height: 15),
+            if (_room?['treasures'] == true) ...[
+              muted(context, 'Игра с кладами', center: true),
+              const SizedBox(height: 6),
+            ],
             muted(
               context,
               _networkError ?? 'Комната появится в списке доступных игр.',
@@ -548,6 +588,8 @@ class _MatchPageState extends State<MatchPage> {
                 ),
             ],
           ),
+          if (game.treasures.isNotEmpty)
+            muted(context, 'Клад: 5 кл² · половина: 2 кл²', center: true, size: 12),
           if (game.bonusTurn && !game.finished && !_botTurn)
             Text(
               'Дополнительный ход',
@@ -715,12 +757,19 @@ class _MatchPageState extends State<MatchPage> {
               onPressed: _busy || _game!.finished ? null : _finishDemo,
               icon: const Icon(Icons.flag_outlined),
             ),
-          ] else if (!game.finished)
+          ] else if (!game.finished) ...[
+            if (_botLevel != null)
+              IconButton(
+                tooltip: 'Сложность бота',
+                onPressed: _botSettings,
+                icon: const Icon(Icons.tune),
+              ),
             IconButton(
               tooltip: 'Предложить завершить',
               onPressed: _busy || offer != null ? null : () => _action('end'),
               icon: const Icon(Icons.flag_outlined),
             ),
+          ],
         ],
       ),
       body: SafeArea(
@@ -880,6 +929,23 @@ class _BoardPainter extends CustomPainter {
           ..strokeJoin = StrokeJoin.round,
       );
     }
+    if (game.treasures.isNotEmpty) {
+      final paint = Paint()
+        ..color = p.dark ? const Color(0xffffd166) : const Color(0xff9a6000);
+      final radius = step * .19;
+      final diamond = Path();
+      for (final cell in game.treasures) {
+        final x = inset + (cell % game.size + .5) * step;
+        final y = inset + (cell ~/ game.size + .5) * step;
+        diamond
+          ..moveTo(x, y - radius)
+          ..lineTo(x + radius, y)
+          ..lineTo(x, y + radius)
+          ..lineTo(x - radius, y)
+          ..close();
+      }
+      canvas.drawPath(diamond, paint);
+    }
     // The server tracks who controls each dot. The board shows who placed it.
     final placedColors = List<int>.of(game.colors);
     for (final move in game.moves) {
@@ -976,13 +1042,17 @@ class ReportPage extends StatefulWidget {
 }
 
 class _ReportPageState extends State<ReportPage> {
+  late final _replay = GameReplay(widget.game);
   late int _turn = widget.game.moves.length;
-  late Game _position = widget.game.replayAt(_turn);
 
   void _showTurn(int turn) {
+    if (turn == _turn) return;
     setState(() {
+      if (turn < _replay.step) _replay.reset();
+      while (_replay.step < turn) {
+        _replay.next();
+      }
       _turn = turn;
-      _position = widget.game.replayAt(turn);
     });
   }
 
@@ -998,14 +1068,17 @@ class _ReportPageState extends State<ReportPage> {
   @override
   Widget build(BuildContext context) {
     final game = widget.game;
+    final atEnd = _turn == game.moves.length;
+    final position = atEnd ? game : _replay.position;
     final move = _turn == 0 ? null : game.moves[_turn - 1];
-    final scores = move?['scores2'] as List? ?? _position.scores2;
+    final scores = (atEnd ? null : (move?['scores2'] as List?)?.cast<int>()) ??
+        position.scores2;
     final evaluation =
-        (move?['evaluation'] as List?)
+        (atEnd ? null : move?['evaluation'] as List?)
             ?.cast<num>()
             .map((v) => v.toDouble())
             .toList() ??
-        _position.evaluation;
+        position.evaluation;
     return Scaffold(
       appBar: AppBar(title: const Text('Разбор партии')),
       body: PageBody(
@@ -1025,11 +1098,18 @@ class _ReportPageState extends State<ReportPage> {
             game.players
                 .asMap()
                 .entries
-                .map(
-                  (p) => '${p.value} · ${formatArea(scores[p.key] as int)} кл²',
-                )
+                .map((p) => '${p.value} · ${formatArea(scores[p.key])} кл²')
                 .join('   '),
             center: true,
+          ),
+          const SizedBox(height: 12),
+          ActionButton(
+            'Воспроизвести партию',
+            () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => ReplayPage(game)),
+            ),
+            icon: Icons.play_arrow_rounded,
+            height: 46,
           ),
           const SizedBox(height: 18),
           Center(
@@ -1037,7 +1117,7 @@ class _ReportPageState extends State<ReportPage> {
               constraints: BoxConstraints(
                 maxWidth: MediaQuery.sizeOf(context).height * .53,
               ),
-              child: GameBoard(_position),
+              child: GameBoard(position),
             ),
           ),
           const SizedBox(height: 12),
@@ -1088,7 +1168,7 @@ class _ReportPageState extends State<ReportPage> {
                 ),
               ],
             ),
-            if (game.hasLegacyCaptures) ...[
+            if (!_replay.exact) ...[
               const SizedBox(height: 8),
               muted(
                 context,

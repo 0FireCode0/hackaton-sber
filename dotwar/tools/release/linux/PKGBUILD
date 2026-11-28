@@ -1,0 +1,13 @@
+pkgname=dotwar
+pkgver=$DOTWAR_VERSION
+pkgrel=$DOTWAR_RELEASE
+pkgdesc='DotWar territory capture game'
+arch=('x86_64')
+url='https://github.com/0FireCode0/hackaton-sber'
+license=('LicenseRef-NotSpecified')
+depends=('glibc>=2.39' 'gcc-libs' 'gtk3' 'libglvnd')
+options=('!strip' '!debug')
+
+package() {
+    cp -a "$DOTWAR_PKGROOT/." "$pkgdir/"
+}

@@ -1,5 +1,5 @@
 #define MyAppName "DotWar"
-#define MyAppVersion "1.0.3"
+#define MyAppVersion "1.0.4"
 #ifndef BuildDirectory
   #error Set BuildDirectory to the Flutter release folder.
 #endif

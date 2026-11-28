@@ -15,18 +15,26 @@ import 'turn_settings.dart';
 Future<T?> pushPage<T>(BuildContext context, Widget page) =>
     Navigator.of(context).push<T>(MaterialPageRoute(builder: (_) => page));
 
-Future<void> recordMatch(
+Future<void> Function(Game, String, String?) _matchRecorder(
   Session session,
-  Game game,
-  String id,
   String mode,
-) async {
-  await session.recordLocalGame({
+) {
+  final save = session.captureLocalGameRecorder();
+  return (game, id, time) => save({
     'id': id,
     'mode': mode,
+    if (time != null) 'time': time,
     'game': game.toJson(),
   });
 }
+
+Widget _treasureSwitch(bool value, ValueChanged<bool>? onChanged) =>
+    SwitchListTile(
+      title: const Text('Сокровища'),
+      value: value,
+      onChanged: onChanged,
+      contentPadding: EdgeInsets.zero,
+    );
 
 class LocalSetup extends StatefulWidget {
   const LocalSetup(this.session, {super.key});
@@ -39,6 +47,7 @@ class _LocalSetupState extends State<LocalSetup> {
   int _size = 10, _seats = 2, _level = 1;
   int _turnSeconds = Game.defaultTurnSeconds, _mode = 0;
   final _demoLevels = [1, 2];
+  bool _treasures = false;
   bool get _bot => _mode == 1;
   bool get _demo => _mode == 2;
   late final _first = TextEditingController(text: widget.session.label);
@@ -52,47 +61,32 @@ class _LocalSetupState extends State<LocalSetup> {
   }
 
   void _start() {
-    if (_demo) {
-      final account = widget.session.client;
-      final local = account.local;
-      final recorder =
-          (local == null
-                ? DotWarClient.network(account.endpoint)
-                : DotWarClient.local(local))
-            ..token = account.token;
-      const mode = 'Демонстрация';
-      pushPage(
-        context,
-        MatchPage.local(
-          Game(_size, ['Бот 1', 'Бот 2']),
-          mode: mode,
-          demoLevels: _demoLevels,
-          record: (game, id) async {
-            await recorder.call('/history/local', {
-              'id': id,
-              'mode': mode,
-              'game': game.toJson(),
-            });
-          },
-        ),
-      ).whenComplete(recorder.close);
-      return;
-    }
     String name(TextEditingController field, String fallback) =>
         field.text.trim().isEmpty ? fallback : field.text.trim();
-    final game = Game(_size, [
-      name(_first, 'Игрок 1'),
-      _bot ? 'Бот' : name(_second, 'Игрок 2'),
-      if (!_bot && _seats == 3) name(_third, 'Игрок 3'),
-    ], turnSeconds: _turnSeconds);
-    final mode = _bot ? 'Игра с ботом' : 'На одном устройстве';
+    final players = _demo
+        ? ['Бот 1', 'Бот 2']
+        : [
+            name(_first, 'Игрок 1'),
+            _bot ? 'Бот' : name(_second, 'Игрок 2'),
+            if (!_bot && _seats == 3) name(_third, 'Игрок 3'),
+          ];
+    final turnSeconds = _demo ? 0 : _turnSeconds;
+    final game = _treasures
+        ? Game.withTreasures(_size, players, turnSeconds: turnSeconds)
+        : Game(_size, players, turnSeconds: turnSeconds);
+    final mode = switch (_mode) {
+      1 => 'Игра с ботом',
+      2 => 'Демонстрация',
+      _ => 'На одном устройстве',
+    };
     pushPage(
       context,
       MatchPage.local(
         game,
         mode: mode,
         bot: _bot ? _level : null,
-        record: (game, id) => recordMatch(widget.session, game, id, mode),
+        demoLevels: _demo ? _demoLevels : null,
+        record: _matchRecorder(widget.session, mode),
       ),
     );
   }
@@ -102,7 +96,8 @@ class _LocalSetupState extends State<LocalSetup> {
     appBar: AppBar(title: const Text('На одном устройстве')),
     body: PageBody(
       desktopAside: const BrandShowcase(),
-      bottom: 12,
+      fill: false,
+      bottom: 20,
       children: [
         const SizedBox(height: 13),
         SegmentedButton<int>(
@@ -115,8 +110,9 @@ class _LocalSetupState extends State<LocalSetup> {
           showSelectedIcon: false,
           onSelectionChanged: (values) => setState(() => _mode = values.single),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 18),
         BoardSize(_size, (value) => setState(() => _size = value)),
+        _treasureSwitch(_treasures, (value) => setState(() => _treasures = value)),
         const SizedBox(height: 8),
         if (_demo) ...[
           for (var player = 0; player < 2; player++) ...[
@@ -171,8 +167,7 @@ class _LocalSetupState extends State<LocalSetup> {
             maxLength: 16,
           ),
         ],
-        const Spacer(),
-        const SizedBox(height: 14),
+        const SizedBox(height: 18),
         ActionButton('Начать игру', _start, icon: Icons.play_arrow_rounded),
       ],
     ),
@@ -231,7 +226,7 @@ class _LobbyPageState extends State<LobbyPage> {
   LanDiscovery? _discovery;
   DotWarClient? _client;
   Timer? _timer;
-  bool _busy = false, _fetch = false, _rated = false;
+  bool _busy = false, _fetch = false, _rated = false, _treasures = false;
   int _size = 10;
   int _turnSeconds = Game.defaultTurnSeconds;
   bool _turnClock = false;
@@ -300,15 +295,24 @@ class _LobbyPageState extends State<LobbyPage> {
 
   Future<void> _open(Json room) async {
     if (!mounted) return;
+    final rated = room['rated'] == true;
+    final authority =
+        _client?.endpoint?.authority ??
+        (_host == null ? null : '${_host!.address}:${_host!.port}');
+    final record = widget.lan ? _matchRecorder(widget.session, _mode) : null;
     await pushPage(
       context,
       MatchPage.network(
         room,
         _client,
-        mode: room['rated'] == true ? 'Рейтинговая игра' : _mode,
-        record: widget.lan
-            ? (game, id) => recordMatch(widget.session, game, id, _mode)
-            : (game, id) => widget.session.refreshProfile(),
+        mode: rated ? 'Рейтинговая игра' : _mode,
+        record: record == null
+            ? (_, _, _) => widget.session.refreshProfile()
+            : (game, id, time) => record(
+                game,
+                id.length <= 8 && authority != null ? '$id@$authority' : id,
+                time,
+              ),
       ),
     );
     if (mounted) await _refresh();
@@ -335,6 +339,7 @@ class _LobbyPageState extends State<LobbyPage> {
       final room = await _client!.call('/rooms/create', {
         'size': _size,
         'rated': _rated,
+        if (_treasures) 'treasures': true,
         if (widget.lan || _turnClock) 'turnSeconds': _turnSeconds,
       });
       if (mounted) setState(() => _busy = false);
@@ -436,7 +441,7 @@ class _LobbyPageState extends State<LobbyPage> {
     ),
     body: PageBody(
       fill: false,
-      maxWidth: 520,
+      maxWidth: 560,
       children: [
         if (!widget.lan && _client == null) ...[
           const SizedBox(height: 35),
@@ -451,6 +456,10 @@ class _LobbyPageState extends State<LobbyPage> {
           ),
           const SizedBox(height: 12),
           BoardSize(_size, (size) => setState(() => _size = size)),
+          _treasureSwitch(
+            _treasures,
+            _busy ? null : (value) => setState(() => _treasures = value),
+          ),
           const SizedBox(height: 12),
           if (widget.lan || _turnClock)
             TurnTimeField(
@@ -541,7 +550,12 @@ class _LobbyPageState extends State<LobbyPage> {
                         ),
                         muted(
                           context,
-                          '${room['size']} × ${room['size']} · ${room['rated'] == true ? 'Рейтинговая' : 'Обычная'} · ${room['id']}',
+                          [
+                            '${room['size']} × ${room['size']}',
+                            room['rated'] == true ? 'Рейтинговая' : 'Обычная',
+                            if (room['treasures'] == true) 'Сокровища',
+                            room['id'],
+                          ].join(' · '),
                           size: 13,
                         ),
                       ],

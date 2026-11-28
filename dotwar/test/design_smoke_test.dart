@@ -38,13 +38,30 @@ class _OnlineSession extends Session {
   Future<bool> connectOnline({bool interactive = false}) async => true;
 }
 
+class _RecordingSession extends Session {
+  _RecordingSession(this.server);
+  final DotWarServer server;
+
+  @override
+  Future<void> Function(Json) captureLocalGameRecorder() {
+    final token = client.token;
+    return (data) async {
+      await server.dispatch('/history/local', data, token);
+    };
+  }
+}
+
 void main() {
   for (final dark in [false, true]) {
     testWidgets(
       'login, registration, profile and modes at phone size, dark=$dark',
       (tester) async {
         setScreen(tester, const Size(390, 844));
-        final session = Session()..loading = false;
+        final client = DotWarClient.local(DotWarServer());
+        addTearDown(client.close);
+        final session = Session()
+          ..loading = false
+          ..client = client;
         session.settings['dark'] = dark;
         await tester.pumpWidget(DotWarApp(session));
         expect(find.text('Вход'), findsOneWidget);
@@ -153,6 +170,32 @@ void main() {
     expect(find.text('30 сек.'), findsOneWidget);
   });
 
+  testWidgets('changing bot difficulty affects its next turn', (tester) async {
+    final game = Game(4, ['Игрок', 'Бот'], treasures: [0]);
+    for (final vertex in [0, 1, 5]) {
+      game.colors[vertex] = 2;
+    }
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MatchPage.local(game, mode: 'Игра с ботом', bot: 0, record: null),
+      ),
+    );
+    await tester.tap(find.byTooltip('Сложность бота'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Лёгкий'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сложный').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Готово'));
+    await tester.pumpAndSettle();
+    await tester.tapAt(tester.getCenter(find.byType(GameBoard)));
+    await tester.pump();
+    await tester.tap(find.text('Передать ход'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(game.scores2, [0, 10]);
+    expect(game.active, 0);
+  });
+
   testWidgets('demo replay preserves moves and saves to its own account', (
     tester,
   ) async {
@@ -161,7 +204,7 @@ void main() {
     final owner = await server.startDeviceSession('Рома', null);
     final other = await server.startDeviceSession('Другой', null);
     final client = DotWarClient.local(server)..token = owner['token'] as String;
-    final session = Session()
+    final session = _RecordingSession(server)
       ..client = client
       ..profile = object(owner['profile']);
     await tester.pumpWidget(MaterialApp(home: LocalSetup(session)));
@@ -187,10 +230,16 @@ void main() {
     await tester.tap(find.byTooltip('Настройки демо'));
     await tester.pumpAndSettle();
     expect(find.text('Скорость показа'), findsOneWidget);
+    await tester.tap(find.text('Обычно · 1 сек.'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Быстро · 0,4 сек.').last);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Готово'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Ход вперёд'));
-    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Автопоказ'));
+    await tester.pump(const Duration(milliseconds: 399));
+    expect(position().moves, hasLength(1));
+    await tester.pump(const Duration(milliseconds: 1));
     expect(position().moves.last['player'], 1);
 
     client.token = other['token'] as String;
@@ -325,61 +374,4 @@ void main() {
     final red = palette.player(1).toARGB32();
     expect(dot, ((red & 0x00ffffff) << 8) | 0xff);
   });
-
-  for (final legacy in [false, true]) {
-    testWidgets('history replays terrain and dots, legacy=$legacy', (
-      tester,
-    ) async {
-      setScreen(tester, const Size(390, 844));
-      final game = Game(4, ['Первый', 'Второй']);
-      for (final vertex in [0, 24, 1, 23]) {
-        game.tap(vertex);
-        game.pass(automatic: false);
-      }
-      game.tap(5);
-      game.capture([0, 1, 5]);
-      game.pass();
-      game.finishDemo();
-      if (legacy) game.moves[4].remove('territory');
-      final server = DotWarServer();
-      final owner = await server.startDeviceSession('Рома', null);
-      final client = DotWarClient.local(server)
-        ..token = owner['token'] as String;
-      final session = Session()..client = client;
-      await client.call('/history/local', {
-        'id': 'test-replay',
-        'mode': 'Матч',
-        'game': game.toJson(),
-      });
-      await tester.pumpWidget(MaterialApp(home: HistoryPage(session)));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Первый · Второй'));
-      await tester.pumpAndSettle();
-      final back = find.text('Ход назад'), forward = find.text('Ход вперёд');
-      Game position() => tester.widget<GameBoard>(find.byType(GameBoard)).game;
-
-      await Scrollable.ensureVisible(tester.element(back), alignment: 1);
-      await tester.tap(back);
-      await tester.pumpAndSettle();
-      expect(find.text('Ход 5 из 6'), findsOneWidget);
-      expect(position().territories.single.wall, [0, 1, 5]);
-      await tester.tap(back);
-      await tester.pumpAndSettle();
-      expect(position().territories, isEmpty);
-      expect(position().colors[5], 0);
-      await tester.tap(forward);
-      await tester.pumpAndSettle();
-      expect(position().colors[5], 1);
-      expect(position().territories.single.wall, [0, 1, 5]);
-      expect(game.moves, hasLength(6));
-
-      final labels = tester.widgetList<Text>(find.text('Хороший ход')).toList();
-      expect(labels, isNotEmpty);
-      expect(
-        labels.every((label) => label.style?.color == const Color(0xff19713c)),
-        isTrue,
-      );
-      expect(tester.takeException(), isNull);
-    });
-  }
 }

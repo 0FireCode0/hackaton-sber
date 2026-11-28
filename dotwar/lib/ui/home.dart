@@ -51,8 +51,8 @@ class HomePage extends StatelessWidget {
               () => pushPage(context, SettingsPage(session)),
             ),
           ),
-          const Spacer(flex: 3),
           if (!desktop) ...[
+            const Spacer(flex: 2),
             Center(child: Mark(size: compact ? 73 : 96)),
             SizedBox(height: compact ? 23 : 44),
             title('Твой ход.\nТвоя территория.', fontSize: compact ? 27 : 30),
@@ -63,7 +63,21 @@ class HomePage extends StatelessWidget {
               center: true,
               size: 16,
             ),
-            const Spacer(flex: 4),
+            const Spacer(flex: 3),
+          ] else ...[
+            const Spacer(flex: 1),
+            Center(child: Mark(size: 120)),
+            SizedBox(height: 28),
+            title('Твой ход.\nТвоя территория.', fontSize: 36),
+            const SizedBox(height: 14),
+            muted(
+              context,
+              'Захватывайте территории и играйте с друзьями',
+              center: true,
+              size: 17,
+            ),
+            const SizedBox(height: 10),
+            const Spacer(flex: 1),
           ],
           ActionButton(
             'Играть',
@@ -97,7 +111,7 @@ class HomePage extends StatelessWidget {
               ),
             ],
           ),
-          if (desktop) const Spacer(flex: 3),
+          if (desktop) const Spacer(flex: 1),
         ],
       ),
     );
@@ -213,6 +227,32 @@ class ModesSheet extends StatelessWidget {
 class SettingsPage extends StatelessWidget {
   const SettingsPage(this.session, {super.key});
   final Session session;
+  Future<void> _confirmLogout(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Выйти из аккаунта'),
+        content: const Text('Вы уверены, что хотите выйти?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: TextButton.styleFrom(foregroundColor: Palette.of(ctx).red),
+            child: const Text('Выйти'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && context.mounted) {
+      await session.logout();
+      if (context.mounted) {
+        Navigator.popUntil(context, (route) => route.isFirst);
+      }
+    }
+  }
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: session,
@@ -233,14 +273,10 @@ class SettingsPage extends StatelessWidget {
           const SizedBox(height: 23),
           ActionButton(
             'Выйти из аккаунта',
-            () async {
-              await session.logout();
-              if (context.mounted) {
-                Navigator.popUntil(context, (route) => route.isFirst);
-              }
-            },
+            () => _confirmLogout(context),
             secondary: true,
             icon: Icons.logout_rounded,
+            isDestructive: true,
           ),
         ],
       ),
@@ -503,26 +539,46 @@ class HistoryPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('История игр')),
-    body: _LoadList(() => session.client.call('/history'), (
-      context,
-      data,
-      reload,
-    ) {
+    body: _LoadList(session.loadHistory, (context, data, reload) {
       final history = (data['history'] as List).map(object).toList();
       return [
         const SizedBox(height: 10),
+        if (data['notice'] case final String notice)
+          Row(
+            children: [
+              Expanded(child: muted(context, notice)),
+              IconButton(
+                tooltip: 'Обновить',
+                onPressed: reload,
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
         if (history.isEmpty)
           muted(context, 'Здесь появятся завершённые партии.'),
         for (final record in history) ...[
           Builder(
             builder: (_) {
               final game = Game.fromJson(object(record['game']));
+              final winners = game.winners;
+              final outcome = winners.length == 1
+                  ? 'Победил ${game.players[winners.single]}'
+                  : 'Ничья';
+              final areas = game.scores2.map(formatArea).join(' / ');
+              final rated = record['rated'] == true;
+              final status = rated ? 'Рейтинговая' : 'Обычная';
+              final mode = record['mode'];
+              final details = [
+                status,
+                if (mode != status) mode,
+                game.treasures.isEmpty ? 'Классика' : 'Сокровища',
+              ].join(' · ');
               return Panel(
                 onTap: () => pushPage(context, ReportPage(game)),
                 child: Row(
                   children: [
                     Icon(
-                      record['rated'] == true
+                      rated
                           ? Icons.emoji_events_outlined
                           : Icons.sports_esports_outlined,
                     ),
@@ -535,11 +591,8 @@ class HistoryPage extends StatelessWidget {
                             game.players.join(' · '),
                             style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
-                          muted(
-                            context,
-                            '${record['rated'] == true ? 'Рейтинговая' : 'Обычная'} · ${record['mode']}',
-                            size: 13,
-                          ),
+                          muted(context, '$outcome · $areas кл²', size: 13),
+                          muted(context, details, size: 13),
                           muted(
                             context,
                             dateLabel(record['time'] as String),
@@ -568,18 +621,14 @@ class FriendsPage extends StatelessWidget {
     BuildContext context,
     String route,
     Json data,
-    VoidCallback reload, [
-    String? message,
-  ]) async {
+    VoidCallback reload,
+  ) async {
     try {
       if (!session.online) {
         throw const ApiError('Запросы доступны в онлайн-аккаунте');
       }
       await session.client.call(route, data);
-      if (context.mounted) {
-        if (message != null) toast(context, message);
-        reload();
-      }
+      if (context.mounted) reload();
     } catch (e) {
       if (context.mounted) toast(context, e);
     }
@@ -596,13 +645,14 @@ class FriendsPage extends StatelessWidget {
         throw const ApiError('Дружеская игра доступна в онлайн-аккаунте');
       }
       var size = 10;
+      var treasures = false;
       var turnSeconds = Game.defaultTurnSeconds;
       final turnClock =
           friend != null &&
           (await session.client.call('/health'))['turnClock'] == true;
       if (!context.mounted) return;
       if (friend != null) {
-        final selected = await showDialog<int>(
+        final confirmed = await showDialog<bool>(
           context: context,
           builder: (ctx) => StatefulBuilder(
             builder: (context, set) => AlertDialog(
@@ -612,6 +662,12 @@ class FriendsPage extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   BoardSize(size, (value) => set(() => size = value)),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Сокровища'),
+                    value: treasures,
+                    onChanged: (value) => set(() => treasures = value),
+                  ),
                   if (turnClock) ...[
                     const SizedBox(height: 12),
                     TurnTimeField(
@@ -627,15 +683,14 @@ class FriendsPage extends StatelessWidget {
                   child: const Text('Отмена'),
                 ),
                 FilledButton(
-                  onPressed: () => Navigator.pop(ctx, size),
+                  onPressed: () => Navigator.pop(ctx, true),
                   child: const Text('Пригласить'),
                 ),
               ],
             ),
           ),
         );
-        if (selected == null || !context.mounted) return;
-        size = selected;
+        if (confirmed != true || !context.mounted) return;
       }
       final response = await session.client.call(
         id != null ? '/rooms/join' : '/rooms/create',
@@ -645,6 +700,7 @@ class FriendsPage extends StatelessWidget {
                 'size': size,
                 'friend': friend,
                 'rated': false,
+                if (treasures) 'treasures': true,
                 if (turnClock) 'turnSeconds': turnSeconds,
               },
       );
@@ -709,7 +765,13 @@ class FriendsPage extends StatelessWidget {
             Panel(
               child: Row(
                 children: [
-                  Expanded(child: Text('${invite['name']} приглашает в игру')),
+                  Expanded(
+                    child: Text(
+                      invite['treasures'] == true
+                          ? '${invite['name']} приглашает в игру с сокровищами'
+                          : '${invite['name']} приглашает в игру',
+                    ),
+                  ),
                   IconButton(
                     tooltip: 'Принять',
                     onPressed: () =>
