@@ -107,6 +107,10 @@ void main() {
     await tester.tap(find.text('Начать игру'));
     await tester.pumpAndSettle();
     expect(find.text('Ходит Рома'), findsOneWidget);
+    expect(tester.widget<GameBoard>(find.byType(GameBoard)).game.players, [
+      'Рома',
+      'Игрок 2',
+    ]);
     final board = find.byType(GameBoard);
     expect(
       tester.getCenter(board).dx,
@@ -154,7 +158,7 @@ void main() {
   testWidgets('a timed turn discards a draft and passes to the next player', (
     tester,
   ) async {
-    final game = Game(4, ['Первый', 'Второй', 'Третий'], turnSeconds: 30);
+    final game = Game(4, ['Первый', 'Второй'], turnSeconds: 30);
     await tester.pumpWidget(
       MaterialApp(home: MatchPage.local(game, mode: 'Матч', record: null)),
     );

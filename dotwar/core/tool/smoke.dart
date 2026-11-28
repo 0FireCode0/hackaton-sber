@@ -418,12 +418,46 @@ void exerciseTreasureReplay() {
   );
 }
 
+void exerciseLegacyThreePlayerReplay() {
+  const players = ['Первый', 'Второй', 'Третий'];
+  try {
+    Game(4, players);
+    throw StateError('new three-player games must be rejected');
+  } on GameRule {
+    // Old archives are still readable even though this mode cannot start.
+  }
+  final snapshot = Game(4, players.take(2).toList()).toJson();
+  final replay = GameReplay(Game.fromJson({
+    ...snapshot,
+    'players': players,
+    'finished': true,
+    'colors': [1, 2, 3, ...List.filled(22, 0)],
+    'moves': [
+      for (var i = 0; i < players.length; i++)
+        {'player': i, 'vertex': i, 'action': 'Точка'},
+    ],
+  }));
+  replay.next();
+  replay.next();
+  check(
+    replay.position.players[replay.position.active] == 'Третий' &&
+        replay.position.colors[2] == 0,
+    'a replay still shows the third player before their turn',
+  );
+  replay.next();
+  check(
+    replay.position.finished && replay.position.colors[2] == 3,
+    'legacy three-player replays end on the archived board',
+  );
+}
+
 Future<void> main() async {
   exerciseTurnRules();
   exerciseTurnClock();
   exerciseHardBot();
   exerciseTreasureReplay();
-  final then = Game(4, ['Ход 1', 'Ход 2', 'Ход 3']);
+  exerciseLegacyThreePlayerReplay();
+  final then = Game(4, ['Ход 1', 'Ход 2']);
   then.tap(0);
   then.cancel();
   check(then.colors[0] == 0 && then.active == 0, 'reverted local move');
@@ -431,9 +465,7 @@ Future<void> main() async {
   then.tap(0);
   then.tap(24);
   then.pass();
-  then.tap(23);
-  then.pass();
-  check(then.active == 0, 'turn rotation for three players');
+  check(then.active == 0, 'turn rotation for two players');
 
   final directory = await Directory.systemTemp.createTemp('dotwar-smoke-');
   final state = File('${directory.path}/storage.json');

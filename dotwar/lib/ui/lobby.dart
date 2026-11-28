@@ -44,19 +44,18 @@ class LocalSetup extends StatefulWidget {
 }
 
 class _LocalSetupState extends State<LocalSetup> {
-  int _size = 10, _seats = 2, _level = 1;
+  int _size = 10, _level = 1;
   int _turnSeconds = Game.defaultTurnSeconds, _mode = 0;
   final _demoLevels = [1, 2];
   bool _treasures = false;
   bool get _bot => _mode == 1;
   bool get _demo => _mode == 2;
   late final _first = TextEditingController(text: widget.session.label);
-  final _second = TextEditingController(), _third = TextEditingController();
+  final _second = TextEditingController();
   @override
   void dispose() {
     _first.dispose();
     _second.dispose();
-    _third.dispose();
     super.dispose();
   }
 
@@ -68,7 +67,6 @@ class _LocalSetupState extends State<LocalSetup> {
         : [
             name(_first, 'Игрок 1'),
             _bot ? 'Бот' : name(_second, 'Игрок 2'),
-            if (!_bot && _seats == 3) name(_third, 'Игрок 3'),
           ];
     final turnSeconds = _demo ? 0 : _turnSeconds;
     final game = _treasures
@@ -135,16 +133,6 @@ class _LocalSetupState extends State<LocalSetup> {
             'Сложность',
             _level,
             (value) => setState(() => _level = value),
-          )
-        else if (!_demo)
-          SegmentedButton<int>(
-            segments: const [
-              ButtonSegment(value: 2, label: Text('Два игрока')),
-              ButtonSegment(value: 3, label: Text('Три игрока')),
-            ],
-            selected: {_seats},
-            onSelectionChanged: (values) =>
-                setState(() => _seats = values.single),
           ),
         const SizedBox(height: 14),
         if (!_demo)
@@ -154,15 +142,6 @@ class _LocalSetupState extends State<LocalSetup> {
           Field(
             _second,
             'Имя второго игрока',
-            Icons.person_outline_rounded,
-            maxLength: 16,
-          ),
-        ],
-        if (!_demo && !_bot && _seats == 3) ...[
-          const SizedBox(height: 8),
-          Field(
-            _third,
-            'Имя третьего игрока',
             Icons.person_outline_rounded,
             maxLength: 16,
           ),

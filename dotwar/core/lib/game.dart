@@ -33,21 +33,43 @@ class Game {
   static const maxTurnSeconds = 120;
 
   Game(
+    int size,
+    List<String> players, {
+    int active = 0,
+    int turnSeconds = 0,
+    Iterable<int> treasures = const [],
+  }) : this._(
+         size,
+         _duelPlayers(players),
+         active: active,
+         turnSeconds: turnSeconds,
+         treasures: treasures,
+       );
+
+  // Saved matches and replays can still contain three players.
+  Game._(
     this.size,
     List<String> players, {
-    this.active = 0,
-    this.turnSeconds = 0,
-    Iterable<int> treasures = const [],
+    required this.active,
+    required this.turnSeconds,
+    required Iterable<int> treasures,
   }) : players = List.unmodifiable(players),
       colors = List.filled((size + 1) * (size + 1), 0) {
-    if (size < 4 || size > 20 || players.length < 2 || players.length > 3) {
-      throw const GameRule('Выберите поле 4–20 и двух или трёх игроков');
+    if (size < 4 || size > 20) {
+      throw const GameRule('Выберите поле 4–20');
     }
     if (!validTurnSeconds(turnSeconds)) {
       throw const GameRule('Выберите время хода от 5 до 120 секунд');
     }
     this.treasures = List.unmodifiable(treasures);
     restartClock();
+  }
+
+  static List<String> _duelPlayers(List<String> players) {
+    if (players.length != 2) {
+      throw const GameRule('Для новой партии нужны два игрока');
+    }
+    return players;
   }
 
   Game.withTreasures(
@@ -78,9 +100,13 @@ class Game {
       value == 0 || value >= minTurnSeconds && value <= maxTurnSeconds;
 
   factory Game.fromJson(Map<String, dynamic> json) {
-    final game = Game(
+    final players = List<String>.from(json['players'] as List);
+    if (players.length < 2 || players.length > 3) {
+      throw const GameRule('Некорректное число игроков в сохранённой партии');
+    }
+    final game = Game._(
       json['size'] as int,
-      List<String>.from(json['players'] as List),
+      players,
       active: json['active'] as int,
       turnSeconds: json['turnSeconds'] as int? ?? 0,
       treasures: (json['treasures'] as List?)?.cast<int>() ?? const [],
@@ -706,7 +732,7 @@ class GameReplay {
 
   void reset() {
     _step = 0;
-    _position = Game(
+    _position = Game._(
       _source.size,
       _source.players,
       active: _source.moves.isEmpty
