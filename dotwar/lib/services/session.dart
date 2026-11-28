@@ -419,8 +419,12 @@ class Session extends ChangeNotifier {
     };
   }
 
-  Future<void> recordLocalGame(Json data) async {
+  Future<void> Function(Json) captureLocalGameRecorder() {
     final owner = _historyOwner;
+    return (data) => _recordLocalGame(data, owner);
+  }
+
+  Future<void> _recordLocalGame(Json data, String? owner) async {
     final record = {
       ...data,
       'time': data['time'] ?? DateTime.now().toUtc().toIso8601String(),

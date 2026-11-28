@@ -28,25 +28,41 @@ class Territory {
 }
 
 class Game {
+  static const defaultTurnSeconds = 30;
+  static const minTurnSeconds = 5;
+  static const maxTurnSeconds = 120;
+
   Game(
     this.size,
     List<String> players, {
     this.active = 0,
+    this.turnSeconds = 0,
     Iterable<int> treasures = const [],
   }) : players = List.unmodifiable(players),
       colors = List.filled((size + 1) * (size + 1), 0) {
     if (size < 4 || size > 20 || players.length < 2 || players.length > 3) {
       throw const GameRule('Выберите поле 4–20 и двух или трёх игроков');
     }
+    if (!validTurnSeconds(turnSeconds)) {
+      throw const GameRule('Выберите время хода от 5 до 120 секунд');
+    }
     this.treasures = List.unmodifiable(treasures);
+    restartClock();
   }
 
   Game.withTreasures(
     int size,
     List<String> players, {
     int active = 0,
+    int turnSeconds = 0,
     Random? random,
-  }) : this(size, players, active: active, treasures: _randomCells(size, random));
+  }) : this(
+         size,
+         players,
+         active: active,
+         turnSeconds: turnSeconds,
+         treasures: _randomCells(size, random),
+       );
 
   static Iterable<int> _randomCells(int size, Random? random) sync* {
     final rng = random ?? Random();
@@ -58,11 +74,15 @@ class Game {
     }
   }
 
+  static bool validTurnSeconds(int value) =>
+      value == 0 || value >= minTurnSeconds && value <= maxTurnSeconds;
+
   factory Game.fromJson(Map<String, dynamic> json) {
     final game = Game(
       json['size'] as int,
       List<String>.from(json['players'] as List),
       active: json['active'] as int,
+      turnSeconds: json['turnSeconds'] as int? ?? 0,
       treasures: (json['treasures'] as List?)?.cast<int>() ?? const [],
     );
     game.colors.setAll(0, List<int>.from(json['colors'] as List));
@@ -80,10 +100,13 @@ class Game {
     game.endRequestedBy = json['endRequestedBy'] as int?;
     game.finished = json['finished'] == true;
     game.finishReason = json['finishReason'] as String?;
+    game.turnDeadline = json['turnDeadline'] as int?;
     return game;
   }
 
   final int size;
+  final int turnSeconds;
+  int? turnDeadline;
   final List<String> players;
   // Row-major cell IDs, not vertex IDs.
   late final List<int> treasures;
@@ -130,7 +153,40 @@ class Game {
     'endRequestedBy': endRequestedBy,
     'finished': finished,
     'finishReason': finishReason,
+    if (turnSeconds > 0) 'turnSeconds': turnSeconds,
+    if (turnDeadline != null) 'turnDeadline': turnDeadline,
   };
+
+  void restartClock([DateTime? now]) {
+    turnDeadline = finished || turnSeconds == 0
+        ? null
+        : (now ?? DateTime.now()).millisecondsSinceEpoch + turnSeconds * 1000;
+  }
+
+  int? secondsRemaining(DateTime now) {
+    final deadline = turnDeadline;
+    if (deadline == null || finished) return null;
+    return max(0, (deadline - now.millisecondsSinceEpoch + 999) ~/ 1000);
+  }
+
+  bool expireTurn(DateTime now) {
+    if (secondsRemaining(now) != 0) return false;
+    endRequestedBy = null;
+    cancel();
+    record('Пропуск по времени', 'Время вышло', 0, null);
+    complete(extra: false, now: now);
+    return true;
+  }
+
+  void finishDemo() {
+    if (finished) return;
+    endRequestedBy = null;
+    cancel();
+    finished = true;
+    bonusTurn = false;
+    finishReason = 'Демонстрация остановлена';
+    turnDeadline = null;
+  }
 
   bool adjacent(int a, int b) =>
       a != b && (x(a) - x(b)).abs() <= 1 && (y(a) - y(b)).abs() <= 1;
@@ -305,16 +361,21 @@ class Game {
         territories.map((t) => t.wall).toList(),
         wall,
       );
+
+  int _captureGain(int area2, List<int> enclosed) {
+    for (final index in enclosed) {
+      final territory = territories[index];
+      if (territory.player == active) area2 -= territory.area2;
+    }
+    return area2;
+  }
+
   void capture(List<int> wall, {bool grantBonus = true}) {
     checkTurn();
     final bounding = _validate(wall);
     if (bounding.error case final String error) throw GameRule(error);
     final territory = Territory(active, wall, _area2(wall));
-    var gained = territory.area2;
-    for (final index in bounding.captured) {
-      final previous = territories[index];
-      if (previous.player == active) gained -= previous.area2;
-    }
+    final gained = _captureGain(territory.area2, bounding.captured);
     final taken = _applyCapture(territory, bounding.captured);
     record(
       'Захват',
@@ -329,21 +390,28 @@ class Game {
   }
 
   int _applyCapture(Territory territory, List<int> removed) {
-    final color = territory.player + 1;
-    final wall = territory.wall;
+    final taken = _enclosedPoints(
+      territory.wall,
+      territory.player + 1,
+      claim: true,
+    );
+    for (final index in removed.reversed) {
+      territories.removeAt(index);
+    }
+    territories.add(territory);
+    return taken;
+  }
+
+  int _enclosedPoints(List<int> wall, int color, {bool claim = false}) {
     var taken = 0;
     for (var id = 0; id < colors.length; id++) {
       if (colors[id] != 0 &&
           colors[id] != color &&
           strictlyInside(x(id) * 4, y(id) * 4, wall)) {
-        colors[id] = color;
+        if (claim) colors[id] = color;
         taken++;
       }
     }
-    for (final index in removed.reversed) {
-      territories.removeAt(index);
-    }
-    territories.add(territory);
     return taken;
   }
 
@@ -404,7 +472,7 @@ class Game {
     });
   }
 
-  void complete({required bool extra}) {
+  void complete({required bool extra, DateTime? now}) {
     path.clear();
     placed = null;
     bonusTurn = extra;
@@ -415,6 +483,7 @@ class Game {
     } else if (!extra) {
       active = (active + 1) % players.length;
     }
+    restartClock(now);
   }
 
   void proposeEnd(int player) {
@@ -432,11 +501,17 @@ class Game {
     bonusTurn = false;
     finished = true;
     finishReason = 'По согласию игроков';
+    turnDeadline = null;
   }
+
+  List<int>? findNewCycle(int start) => _findNewCycle(start)?.wall;
 
   // Removing the new point reduces cycle search to paths between pairs of
   // its neighbors. BFS finds long, sparse contours without a depth limit.
-  List<int>? findNewCycle(int start) {
+  ({List<int> wall, int gain, int taken})? _findNewCycle(
+    int start, {
+    bool scoreTaken = false,
+  }) {
     final links = <int, List<int>>{};
     List<int> edges(int id) => links.putIfAbsent(
       id,
@@ -446,8 +521,8 @@ class Game {
     );
     final around = edges(start);
     if (around.length < 2) return null;
-    List<int>? best;
-    var bestGain = 0;
+    final oldWalls = territories.map((t) => t.wall).toList();
+    ({List<int> wall, int gain, int taken})? best;
     final parents = List<int>.filled(colors.length, -1);
     final queue = <int>[];
     bool diagonal(int a, int b) => x(a) != x(b) && y(a) != y(b);
@@ -483,17 +558,15 @@ class Game {
             wall.add(parents[wall.last]);
           }
           wall.add(start);
-          final result = _validate(wall);
+          final result = validateBoundary(size, colors, oldWalls, wall);
           if (result.error != null) continue;
-          final gain =
-              _area2(wall) -
-              result.captured
-                  .map((index) => territories[index])
-                  .where((territory) => territory.player == active)
-                  .fold<int>(0, (area, territory) => area + territory.area2);
-          if (gain > bestGain) {
-            best = wall;
-            bestGain = gain;
+          final gain = _captureGain(_area2(wall), result.captured);
+          if (gain <= 0 || gain < (best?.gain ?? 0)) continue;
+          final taken = scoreTaken ? _enclosedPoints(wall, turnColor) : 0;
+          if (best == null ||
+              gain > best.gain ||
+              (gain == best.gain && taken > best.taken)) {
+            best = (wall: wall, gain: gain, taken: taken);
           }
         }
       }
@@ -535,7 +608,12 @@ class Game {
     return search(start);
   }
 
-  void playBot(int level, Random random, {required int player}) {
+  void playBot(
+    int level,
+    Random random, {
+    required int player,
+    bool grantBonus = false,
+  }) {
     checkTurn();
     if (active != player || placed != null || path.isNotEmpty) {
       throw const GameRule('Сейчас не ход бота');
@@ -557,28 +635,46 @@ class Game {
           ((x(p) - size / 2).abs() + (y(p) - size / 2).abs()) * .18;
       final values = {for (final p in choices) p: value(p)};
       choices.sort((a, b) => values[b]!.compareTo(values[a]!));
-    }
-    if (level > 0) {
+      // Medium stops at the first short contour; hard ranks the best legal
+      // contour found for each of its candidate placements.
+      List<int>? bestWall;
+      int? bestPoint;
+      var bestGain = 0;
+      var bestTaken = 0;
       for (final p in choices.take(level == 1 ? 4 : 12)) {
-        List<int>? wall;
         colors[p] = turnColor;
         try {
-          wall = _findBotCycle(p, level == 1 ? 5 : 9);
+          if (level == 1) {
+            final wall = _findBotCycle(p, 5);
+            if (wall == null) continue;
+            bestPoint = p;
+            bestWall = wall;
+            break;
+          }
+          final candidate = _findNewCycle(p, scoreTaken: true);
+          if (candidate != null &&
+              (candidate.gain > bestGain ||
+                  (candidate.gain == bestGain && candidate.taken > bestTaken))) {
+            bestPoint = p;
+            bestWall = candidate.wall;
+            bestGain = candidate.gain;
+            bestTaken = candidate.taken;
+          }
         } finally {
           colors[p] = 0;
         }
-        if (wall != null) {
-          tap(p);
-          capture(wall, grantBonus: false);
-          return;
-        }
+      }
+      if (bestWall != null) {
+        tap(bestPoint!);
+        capture(bestWall, grantBonus: grantBonus);
+        return;
       }
     }
     tap(choices.first);
     if (level == 0 && random.nextInt(3) == 0) {
       final wall = _findBotCycle(choices.first, 4, budget: 50);
       if (wall != null) {
-        capture(wall, grantBonus: false);
+        capture(wall, grantBonus: grantBonus);
         return;
       }
     }
@@ -589,7 +685,7 @@ class Game {
 class GameReplay {
   GameReplay(this._source)
     : exact = !_source.moves.any(
-        (move) => move['action'] == 'Захват' && move['wall'] == null,
+        (move) => move['action'] == 'Захват' && !_hasCapture(move),
       ) {
     reset();
   }
@@ -598,6 +694,12 @@ class GameReplay {
   final bool exact;
   late Game _position;
   int _step = 0;
+
+  static bool _hasCapture(Map<String, dynamic> move) => switch (move) {
+    {'wall': List(), 'area2': int(), 'removed': List()} => true,
+    {'territory': {'wall': List(), 'area2': int(), 'player': int()}} => true,
+    _ => false,
+  };
 
   int get step => _step;
   Game get position => _step == _source.moves.length ? _source : _position;
@@ -611,7 +713,8 @@ class GameReplay {
           ? _source.active
           : _source.moves.first['player'] as int,
       treasures: _source.treasures,
-    );
+      turnSeconds: _source.turnSeconds,
+    )..turnDeadline = null;
   }
 
   void next() {
@@ -622,14 +725,29 @@ class GameReplay {
     if (move['vertex'] case final int vertex) {
       _position.colors[vertex] = player + 1;
     }
-    if (move['wall'] case final List wall when exact) {
-      _position._applyCapture(
-        Territory(player, wall.cast<int>(), move['area2'] as int),
-        (move['removed'] as List).cast<int>(),
-      );
+    if (exact && move['action'] == 'Захват') {
+      if (move case {
+        'wall': final List wall,
+        'area2': final int area2,
+        'removed': final List removed,
+      }) {
+        _position._applyCapture(
+          Territory(player, wall.cast<int>(), area2),
+          removed.cast<int>(),
+        );
+      } else if (move['territory'] case final Map<String, dynamic> saved) {
+        // Older R archives identify replaced walls by their serialized path.
+        final replaced =
+            (move['replacedWalls'] as List?)?.cast<String>() ?? const [];
+        _position._applyCapture(Territory.fromJson(saved), [
+          for (final (index, territory) in _position.territories.indexed)
+            if (replaced.contains(territory.wall.join(','))) index,
+        ]);
+      }
     }
     _position.moves.add(move);
     _position.active = _source.moves[_step]['player'] as int;
+    _position.bonusTurn = _position.active == player;
   }
 }
 

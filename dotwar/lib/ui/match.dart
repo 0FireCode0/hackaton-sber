@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import 'design.dart';
 import 'replay.dart';
+import 'turn_settings.dart';
 
 class MatchPage extends StatefulWidget {
   const MatchPage.local(
@@ -15,6 +16,7 @@ class MatchPage extends StatefulWidget {
     super.key,
     required this.mode,
     this.bot,
+    this.demoLevels,
     required this.record,
   }) : room = null,
        remote = null;
@@ -25,9 +27,11 @@ class MatchPage extends StatefulWidget {
     required this.mode,
     this.record,
   }) : initialGame = null,
-       bot = null;
+       bot = null,
+       demoLevels = null;
   final Game? initialGame;
   final int? bot;
+  final List<int>? demoLevels;
   final Json? room;
   final DotWarClient? remote;
   final String mode;
@@ -39,18 +43,30 @@ class MatchPage extends StatefulWidget {
 class _MatchPageState extends State<MatchPage> {
   Game? _game;
   Json? _room;
-  Timer? _poll, _botTimer;
+  Timer? _poll, _botTimer, _clockTimer, _demoTimer;
   bool _busy = false, _reported = false, _fetching = false;
+  Future<bool>? _reportTask;
+  int? _secondsLeft;
+  int _serverTimeOffset = 0;
+  late int? _botLevel = widget.bot;
+  late final _demoLevels = List<int>.of(widget.demoLevels!);
+  final _demoFrames = <Game>[];
+  int _demoIndex = 0, _demoDelay = 1000;
+  bool _demoAuto = false;
   String? _networkError;
   final _random = Random();
   late final String _localId =
       'L${DateTime.now().microsecondsSinceEpoch}${_random.nextInt(1000)}';
   bool get _online => widget.remote != null;
+  bool get _demo => widget.demoLevels != null;
   int get _seat => (_room?['player'] as int?) ?? 0;
   bool get _botTurn =>
-      widget.bot != null && _game?.active == 1 && _game?.finished == false;
+      _botLevel != null && _game?.active == 1 && _game?.finished == false;
   bool get _myTurn =>
-      _game != null && (!_online || _game!.active == _seat) && !_botTurn;
+      !_demo &&
+      _game != null &&
+      (!_online || _game!.active == _seat) &&
+      !_botTurn;
 
   @override
   void initState() {
@@ -58,6 +74,18 @@ class _MatchPageState extends State<MatchPage> {
     _room = widget.room;
     _game = widget.initialGame;
     if (_room?['game'] != null) _game = Game.fromJson(object(_room!['game']));
+    _syncServerTime(_room);
+    if (!_demo) _secondsLeft = _game?.secondsRemaining(_clockNow);
+    if (_online || (!_demo && (_game?.turnSeconds ?? 0) > 0)) {
+      _clockTimer = Timer.periodic(
+        const Duration(milliseconds: 200),
+        (_) => _tickClock(),
+      );
+    }
+    if (_demo) {
+      _demoFrames.add(_demoSnapshot());
+      _advanceDemo();
+    }
     if (_online) {
       _poll = Timer.periodic(
         const Duration(milliseconds: 800),
@@ -76,6 +104,8 @@ class _MatchPageState extends State<MatchPage> {
   void dispose() {
     _poll?.cancel();
     _botTimer?.cancel();
+    _clockTimer?.cancel();
+    _demoTimer?.cancel();
     super.dispose();
   }
 
@@ -88,9 +118,36 @@ class _MatchPageState extends State<MatchPage> {
         if (update['game'] != null) {
           _game = Game.fromJson(object(update['game']));
         }
+        _syncServerTime(update);
+        _secondsLeft = _game?.secondsRemaining(_clockNow);
       }
     });
     _saveFinished();
+  }
+
+  DateTime get _clockNow =>
+      DateTime.now().add(Duration(milliseconds: _serverTimeOffset));
+
+  void _syncServerTime(Json? room) {
+    if (room?['serverTime'] case final int serverTime) {
+      _serverTimeOffset = serverTime - DateTime.now().millisecondsSinceEpoch;
+    }
+  }
+
+  bool _tickClock() {
+    final game = _game;
+    if (game == null) return false;
+    final now = _clockNow;
+    final expired = !_online && game.expireTurn(now);
+    final seconds = game.secondsRemaining(now);
+    if (expired || _secondsLeft != seconds) {
+      setState(() => _secondsLeft = seconds);
+    }
+    if (expired) {
+      _scheduleBot();
+      _saveFinished();
+    }
+    return expired;
   }
 
   Future<void> _refresh() async {
@@ -113,7 +170,8 @@ class _MatchPageState extends State<MatchPage> {
   }
 
   Future<void> _action(String action, [int? vertex]) async {
-    if (_busy ||
+    if (_demo ||
+        _busy ||
         _game?.finished == true ||
         !_myTurn && !{'end', 'accept', 'decline'}.contains(action)) {
       return;
@@ -137,6 +195,7 @@ class _MatchPageState extends State<MatchPage> {
     }
     try {
       final game = _game!;
+      if (_tickClock()) return;
       switch (action) {
         case 'tap':
           game.tap(vertex!);
@@ -144,7 +203,7 @@ class _MatchPageState extends State<MatchPage> {
           game.pass();
         case 'end':
           game.proposeEnd(game.active);
-          if (widget.bot != null) game.answerEnd(1 - game.active, true);
+          if (_botLevel != null) game.answerEnd(1 - game.active, true);
         case 'accept':
           game.answerEnd(
             ((game.endRequestedBy ?? 0) + 1) % game.players.length,
@@ -156,7 +215,7 @@ class _MatchPageState extends State<MatchPage> {
             false,
           );
       }
-      setState(() {});
+      setState(() => _secondsLeft = game.secondsRemaining(_clockNow));
       _scheduleBot();
       _saveFinished();
     } on GameRule catch (e) {
@@ -164,10 +223,43 @@ class _MatchPageState extends State<MatchPage> {
     }
   }
 
+  Future<void> _botSettings() async {
+    var selected = _botLevel!;
+    final level = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Сложность бота'),
+        content: BotDifficultyField(
+          'Сложность',
+          selected,
+          (level) => selected = level,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, selected),
+            child: const Text('Готово'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || level == null || _game!.finished || level == _botLevel) {
+      return;
+    }
+    setState(() => _botLevel = level);
+    _scheduleBot();
+  }
+
   void _scheduleBot() {
     _botTimer?.cancel();
     final game = _game;
-    if (game == null || !_botTurn || game.endRequestedBy != null) return;
+    final level = _botLevel;
+    if (game == null || level == null || !_botTurn || game.endRequestedBy != null) {
+      return;
+    }
     final turn = game.moves.length;
     _botTimer = Timer(const Duration(milliseconds: 360), () {
       if (!mounted ||
@@ -177,9 +269,10 @@ class _MatchPageState extends State<MatchPage> {
           game.endRequestedBy != null) {
         return;
       }
+      if (_tickClock()) return;
       try {
-        game.playBot(widget.bot!, _random, player: 1);
-        setState(() {});
+        game.playBot(level, _random, player: 1);
+        setState(() => _secondsLeft = game.secondsRemaining(_clockNow));
         _saveFinished();
         _scheduleBot();
       } on GameRule catch (e) {
@@ -188,20 +281,170 @@ class _MatchPageState extends State<MatchPage> {
     });
   }
 
-  void _saveFinished() {
-    if (_game?.finished != true || _reported || widget.record == null) return;
-    _reported = true;
-    final id =
-        _room?['archiveId'] as String? ?? _room?['id'] as String? ?? _localId;
-    final time = _room?['finishedAt'] as String?;
-    unawaited(
-      widget.record!(_game!, id, time).catchError((
-        Object e,
-      ) {
-        if (mounted) toast(context, 'Не удалось сохранить отчёт: $e');
-        _reported = false;
-      }),
+  Future<bool> _saveFinished() async {
+    if (_game?.finished != true || _reported || widget.record == null) {
+      return true;
+    }
+    return _reportTask ??= _writeReport();
+  }
+
+  Future<bool> _writeReport() async {
+    try {
+      final id =
+          _room?['archiveId'] as String? ?? _room?['id'] as String? ?? _localId;
+      final time = _room?['finishedAt'] as String?;
+      await Future<void>.sync(() => widget.record!(_game!, id, time));
+      _reported = true;
+      return true;
+    } catch (e) {
+      if (mounted) toast(context, 'Не удалось сохранить отчёт: $e');
+      return false;
+    } finally {
+      _reportTask = null;
+    }
+  }
+
+  Game _demoSnapshot() {
+    final game = _game!;
+    // Move records are append-only. Reuse them instead of copying every map.
+    return Game.fromJson({...game.toJson(), 'moves': const []})
+      ..moves.addAll(game.moves);
+  }
+
+  bool get _canAdvanceDemo =>
+      _demoIndex < _demoFrames.length - 1 || !_game!.finished;
+
+  void _advanceDemo() {
+    if (!_canAdvanceDemo) return;
+    if (_demoIndex == _demoFrames.length - 1) {
+      final game = _game!;
+      game.playBot(
+        _demoLevels[game.active],
+        _random,
+        player: game.active,
+        grantBonus: true,
+      );
+      _demoFrames.add(_demoSnapshot());
+    }
+    _demoIndex++;
+  }
+
+  void _stepDemo(int direction) {
+    setState(() {
+      _demoAuto = false;
+      if (direction < 0) {
+        _demoIndex--;
+      } else {
+        _advanceDemo();
+      }
+    });
+    _scheduleDemo();
+    _saveFinished();
+  }
+
+  void _scheduleDemo() {
+    _demoTimer?.cancel();
+    if (!_demoAuto || !_canAdvanceDemo) return;
+    _demoTimer = Timer(Duration(milliseconds: _demoDelay), () {
+      if (!mounted) return;
+      setState(() {
+        _advanceDemo();
+        if (!_canAdvanceDemo) _demoAuto = false;
+      });
+      _scheduleDemo();
+      _saveFinished();
+    });
+  }
+
+  Future<void> _demoSettings() async {
+    _demoTimer?.cancel();
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('Настройки демо'),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var player = 0; player < 2; player++) ...[
+                BotDifficultyField(
+                  'Сложность бота ${player + 1}',
+                  _demoLevels[player],
+                  (level) => update(() => _demoLevels[player] = level),
+                ),
+                const SizedBox(height: 12),
+              ],
+              DropdownButtonFormField<int>(
+                isExpanded: true,
+                initialValue: _demoDelay,
+                decoration: const InputDecoration(labelText: 'Скорость показа'),
+                items: const [
+                  DropdownMenuItem(
+                    value: 2000,
+                    child: Text('Медленно · 2 сек.'),
+                  ),
+                  DropdownMenuItem(value: 1000, child: Text('Обычно · 1 сек.')),
+                  DropdownMenuItem(
+                    value: 400,
+                    child: Text('Быстро · 0,4 сек.'),
+                  ),
+                  DropdownMenuItem(
+                    value: 150,
+                    child: Text('Очень быстро · 0,15 сек.'),
+                  ),
+                ],
+                onChanged: (delay) => update(() => _demoDelay = delay!),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Готово'),
+            ),
+          ],
+        ),
+      ),
     );
+    if (mounted) _scheduleDemo();
+  }
+
+  Future<void> _finishDemo({bool leave = false}) async {
+    if (_busy) return;
+    _demoTimer?.cancel();
+    setState(() {
+      _busy = true;
+      _demoAuto = false;
+      _game!.finishDemo();
+      _demoFrames.last = _demoSnapshot();
+      if (!leave) _demoIndex = _demoFrames.length - 1;
+    });
+    final saved = await _saveFinished();
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (!leave) return;
+    if (saved) {
+      Navigator.pop(context);
+      return;
+    }
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Выйти без сохранения демо?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Остаться'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Выйти'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && discard == true) Navigator.pop(context);
   }
 
   Future<void> _closeWaiting() async {
@@ -219,7 +462,7 @@ class _MatchPageState extends State<MatchPage> {
 
   @override
   Widget build(BuildContext context) {
-    final game = _game;
+    final game = _demo ? _demoFrames[_demoIndex] : _game;
     final p = Palette.of(context);
     if (game == null) {
       return Scaffold(
@@ -255,7 +498,12 @@ class _MatchPageState extends State<MatchPage> {
     final scores = game.scores2;
     final offer = game.endRequestedBy;
     final canAnswer = offer != null && (!_online || offer != _seat);
-    final canPlay = _myTurn && !_busy && offer == null && !game.finished;
+    final canPlay =
+        _myTurn &&
+        !_busy &&
+        offer == null &&
+        !game.finished &&
+        _secondsLeft != 0;
     final preview = canPlay ? game.closablePath : null;
     final turnLabel = game.finished
         ? 'Партия завершена'
@@ -314,10 +562,31 @@ class _MatchPageState extends State<MatchPage> {
           const SizedBox(height: 8),
           EvaluationBar(game.evaluation),
           const SizedBox(height: 8),
-          Text(
-            turnLabel,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 10,
+            children: [
+              Text(
+                turnLabel,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 17,
+                ),
+              ),
+              if (_secondsLeft case final int seconds)
+                Tooltip(
+                  message: 'Осталось времени на ход',
+                  child: Text(
+                    '$seconds сек.',
+                    style: TextStyle(
+                      color: seconds <= 5 ? p.red : p.muted,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+            ],
           ),
           if (game.treasures.isNotEmpty)
             muted(context, 'Клад: 5 кл² · половина: 2 кл²', center: true, size: 12),
@@ -419,17 +688,88 @@ class _MatchPageState extends State<MatchPage> {
       ],
     );
 
-    return Scaffold(
+    Widget demoControls() => Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        muted(
+          context,
+          'Ход $_demoIndex из ${_demoFrames.length - 1}',
+          center: true,
+          size: 13,
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              child: ActionButton(
+                'Ход назад',
+                _busy || _demoIndex == 0 ? null : () => _stepDemo(-1),
+                secondary: true,
+                height: 44,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ActionButton(
+                'Ход вперёд',
+                _busy || !_canAdvanceDemo ? null : () => _stepDemo(1),
+                height: 44,
+              ),
+            ),
+          ],
+        ),
+        if (game.finished)
+          TextButton(
+            onPressed: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => ReportPage(game))),
+            child: const Text('Разбор партии'),
+          ),
+      ],
+    );
+
+    final page = Scaffold(
       appBar: AppBar(
         title: Text(widget.mode),
         toolbarHeight: 48,
+        leading: _demo && Navigator.canPop(context)
+            ? BackButton(onPressed: () => _finishDemo(leave: true))
+            : null,
         actions: [
-          if (!game.finished)
+          if (_demo) ...[
+            IconButton(
+              tooltip: _demoAuto ? 'Пауза' : 'Автопоказ',
+              onPressed: _busy || !_canAdvanceDemo
+                  ? null
+                  : () {
+                      setState(() => _demoAuto = !_demoAuto);
+                      _scheduleDemo();
+                    },
+              icon: Icon(_demoAuto ? Icons.pause : Icons.play_arrow),
+            ),
+            IconButton(
+              tooltip: 'Настройки демо',
+              onPressed: _busy ? null : _demoSettings,
+              icon: const Icon(Icons.tune),
+            ),
+            IconButton(
+              tooltip: 'Завершить демо',
+              onPressed: _busy || _game!.finished ? null : _finishDemo,
+              icon: const Icon(Icons.flag_outlined),
+            ),
+          ] else if (!game.finished) ...[
+            if (_botLevel != null)
+              IconButton(
+                tooltip: 'Сложность бота',
+                onPressed: _botSettings,
+                icon: const Icon(Icons.tune),
+              ),
             IconButton(
               tooltip: 'Предложить завершить',
               onPressed: _busy || offer != null ? null : () => _action('end'),
               icon: const Icon(Icons.flag_outlined),
             ),
+          ],
         ],
       ),
       body: SafeArea(
@@ -454,7 +794,7 @@ class _MatchPageState extends State<MatchPage> {
                             children: [
                               scoresPanel(true),
                               const Spacer(),
-                              controls(),
+                              _demo ? demoControls() : controls(),
                             ],
                           ),
                         ),
@@ -476,13 +816,21 @@ class _MatchPageState extends State<MatchPage> {
                       child: Center(child: board),
                     ),
                   ),
-                  controls(),
+                  _demo ? demoControls() : controls(),
                 ],
               ),
             );
           },
         ),
       ),
+    );
+    if (!_demo) return page;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _finishDemo(leave: true);
+      },
+      child: page,
     );
   }
 }
@@ -685,91 +1033,204 @@ class EvaluationBar extends StatelessWidget {
   );
 }
 
-class ReportPage extends StatelessWidget {
+class ReportPage extends StatefulWidget {
   const ReportPage(this.game, {super.key});
   final Game game;
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Разбор партии')),
-    body: PageBody(
-      fill: false,
-      maxWidth: 620,
-      children: [
-        const SizedBox(height: 9),
-        title(
-          game.winners.length > 1
-              ? 'Ничья'
-              : 'Победил ${game.players[game.winners.single]}',
-          fontSize: 24,
-        ),
-        const SizedBox(height: 8),
-        muted(
-          context,
-          game.players
-              .asMap()
-              .entries
-              .map((p) => '${p.value} · ${formatArea(game.scores2[p.key])} кл²')
-              .join('   '),
-          center: true,
-        ),
-        const SizedBox(height: 12),
-        ActionButton(
-          'Воспроизвести партию',
-          () => Navigator.of(context).push(
-            MaterialPageRoute<void>(builder: (_) => ReplayPage(game)),
+  State<ReportPage> createState() => _ReportPageState();
+}
+
+class _ReportPageState extends State<ReportPage> {
+  late final _replay = GameReplay(widget.game);
+  late int _turn = widget.game.moves.length;
+
+  void _showTurn(int turn) {
+    if (turn == _turn) return;
+    setState(() {
+      if (turn < _replay.step) _replay.reset();
+      while (_replay.step < turn) {
+        _replay.next();
+      }
+      _turn = turn;
+    });
+  }
+
+  Color _qualityColor(BuildContext context, String quality) {
+    if (quality == 'Хороший ход' || quality == 'Замечательный ход') {
+      return Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xff6ad88e)
+          : const Color(0xff19713c);
+    }
+    return Palette.of(context).red;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final game = widget.game;
+    final atEnd = _turn == game.moves.length;
+    final position = atEnd ? game : _replay.position;
+    final move = _turn == 0 ? null : game.moves[_turn - 1];
+    final scores = (atEnd ? null : (move?['scores2'] as List?)?.cast<int>()) ??
+        position.scores2;
+    final evaluation =
+        (atEnd ? null : move?['evaluation'] as List?)
+            ?.cast<num>()
+            .map((v) => v.toDouble())
+            .toList() ??
+        position.evaluation;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Разбор партии')),
+      body: PageBody(
+        fill: false,
+        maxWidth: 620,
+        children: [
+          const SizedBox(height: 9),
+          title(
+            game.winners.length > 1
+                ? 'Ничья'
+                : 'Победил ${game.players[game.winners.single]}',
+            fontSize: 24,
           ),
-          icon: Icons.play_arrow_rounded,
-          height: 46,
-        ),
-        const SizedBox(height: 18),
-        GameBoard(game),
-        const SizedBox(height: 12),
-        EvaluationBar(game.evaluation),
-        const SizedBox(height: 20),
-        if (game.moves.isEmpty)
-          muted(context, 'Партия завершилась до первого хода.'),
-        for (final (i, move) in game.moves.indexed) ...[
-          Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${i + 1}. ${game.players[move['player'] as int]} · ${move['action']}',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                    Text(
-                      move['quality'] as String,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Palette.of(context).red,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                EvaluationBar(
-                  (move['evaluation'] as List)
-                      .map((v) => (v as num).toDouble())
-                      .toList(),
-                ),
-                if ((move['gained2'] as int) > 0) ...[
-                  const SizedBox(height: 7),
-                  muted(
-                    context,
-                    '+${formatArea(move['gained2'] as int)} кл² · захвачено точек: ${move['taken']}',
-                    size: 13,
-                  ),
-                ],
-              ],
+          const SizedBox(height: 8),
+          muted(
+            context,
+            game.players
+                .asMap()
+                .entries
+                .map((p) => '${p.value} · ${formatArea(scores[p.key])} кл²')
+                .join('   '),
+            center: true,
+          ),
+          const SizedBox(height: 12),
+          ActionButton(
+            'Воспроизвести партию',
+            () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => ReplayPage(game)),
+            ),
+            icon: Icons.play_arrow_rounded,
+            height: 46,
+          ),
+          const SizedBox(height: 18),
+          Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: MediaQuery.sizeOf(context).height * .53,
+              ),
+              child: GameBoard(position),
             ),
           ),
-          const SizedBox(height: 9),
+          const SizedBox(height: 12),
+          EvaluationBar(evaluation),
+          if (game.moves.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Ход $_turn из ${game.moves.length}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
+            if (move != null)
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                children: [
+                  Text(
+                    '${game.players[move['player'] as int]} · ${move['action']}',
+                  ),
+                  Text(
+                    move['quality'] as String,
+                    style: TextStyle(
+                      color: _qualityColor(context, move['quality'] as String),
+                    ),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: ActionButton(
+                    'Ход назад',
+                    _turn == 0 ? null : () => _showTurn(_turn - 1),
+                    secondary: true,
+                    height: 44,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ActionButton(
+                    'Ход вперёд',
+                    _turn == game.moves.length
+                        ? null
+                        : () => _showTurn(_turn + 1),
+                    height: 44,
+                  ),
+                ),
+              ],
+            ),
+            if (!_replay.exact) ...[
+              const SizedBox(height: 8),
+              muted(
+                context,
+                'В старой записи часть контуров захвата может отсутствовать.',
+                size: 13,
+              ),
+            ],
+          ],
+          const SizedBox(height: 20),
+          if (game.moves.isEmpty)
+            muted(context, 'Партия завершилась до первого хода.'),
+          for (final (i, move) in game.moves.indexed) ...[
+            Panel(
+              onTap: () => _showTurn(i + 1),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${i + 1}. ${game.players[move['player'] as int]} · ${move['action']}',
+                          style: TextStyle(
+                            fontWeight: _turn == i + 1
+                                ? FontWeight.w900
+                                : FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        move['quality'] as String,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: _qualityColor(
+                            context,
+                            move['quality'] as String,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  EvaluationBar(
+                    (move['evaluation'] as List)
+                        .map((v) => (v as num).toDouble())
+                        .toList(),
+                  ),
+                  if ((move['gained2'] as int) > 0) ...[
+                    const SizedBox(height: 7),
+                    muted(
+                      context,
+                      '+${formatArea(move['gained2'] as int)} кл² · захвачено точек: ${move['taken']}',
+                      size: 13,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 9),
+          ],
         ],
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }

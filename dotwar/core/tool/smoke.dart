@@ -173,6 +173,163 @@ void exerciseTurnRules() {
       'out-of-turn bot did not mutate the game',
     );
   }
+
+  final demo = Game(4, ['Бот 1', 'Бот 2']);
+  demo.colors[6] = demo.colors[7] = 1;
+  demo.playBot(2, Random(8), player: 0, grantBonus: true);
+  check(
+    demo.territories.single.player == 0 && demo.bonusTurn && demo.active == 0,
+    'a demo bot keeps the turn after its first capture',
+  );
+  demo.playBot(2, Random(8), player: demo.active, grantBonus: true);
+  check(
+    demo.active == 1 && !demo.bonusTurn && demo.moves.length == 2,
+    'the second demo bot plays after the bonus turn',
+  );
+}
+
+void exerciseTurnClock() {
+  check(
+    Game.validTurnSeconds(0) &&
+        Game.validTurnSeconds(5) &&
+        Game.validTurnSeconds(120) &&
+        !Game.validTurnSeconds(4) &&
+        !Game.validTurnSeconds(121),
+    'turn limit permits untimed and 5 to 120 seconds',
+  );
+
+  final now = DateTime.utc(2026);
+  final deadline = now.add(const Duration(seconds: 5));
+  final game = Game.withTreasures(
+    4,
+    ['Первый', 'Второй'],
+    turnSeconds: 5,
+    random: Random(7),
+  );
+  game.restartClock(now);
+  game.tap(0);
+  game.proposeEnd(1);
+  final before = deadline.subtract(const Duration(milliseconds: 1));
+  check(
+    game.secondsRemaining(now) == 5 &&
+        game.secondsRemaining(before) == 1 &&
+        !game.expireTurn(before) &&
+        game.turnDeadline == deadline.millisecondsSinceEpoch,
+    'draft and end proposal leave the original countdown running',
+  );
+  final restored = Game.fromJson(object(jsonDecode(jsonEncode(game.toJson()))));
+  check(
+    restored.turnSeconds == 5 &&
+        restored.turnDeadline == game.turnDeadline &&
+        restored.treasures.join(',') == game.treasures.join(',') &&
+        restored.expireTurn(deadline),
+    'persisted clock expires exactly on its deadline without moving treasure',
+  );
+  final timeout = restored.moves.single;
+  check(
+    restored.active == 1 &&
+        restored.placed == null &&
+        restored.path.isEmpty &&
+        restored.colors[0] == 0 &&
+        restored.endRequestedBy == null &&
+        !restored.bonusTurn &&
+        restored.secondsRemaining(deadline) == 5 &&
+        !restored.expireTurn(deadline) &&
+        timeout['action'] == 'Пропуск по времени' &&
+        timeout['quality'] == 'Время вышло' &&
+        timeout['player'] == 0 &&
+        timeout['vertex'] == null &&
+        (timeout['evaluation'] as List).join(',') == '0.5,0.5' &&
+        (timeout['scores2'] as List).join(',') == '0,0',
+    'timeout clears the draft and proposal, reports it, and grants a full turn',
+  );
+  restored.tap(24);
+  restored.pass(automatic: false);
+  final replay = GameReplay(restored)..next();
+  check(
+    replay.exact &&
+        replay.position.colors.every((color) => color == 0) &&
+        replay.position.active == 1 &&
+        replay.position.turnSeconds == 5 &&
+        replay.position.turnDeadline == null,
+    'replayed timeout moves the turn without a dot or a live timer',
+  );
+
+  final bonus = Game(4, ['Первый', 'Второй'], turnSeconds: 5);
+  bonus.colors[0] = bonus.colors[1] = 1;
+  bonus.restartClock(DateTime.now().subtract(const Duration(seconds: 2)));
+  final originalDeadline = bonus.turnDeadline!;
+  bonus.tap(5);
+  bonus.pass();
+  check(
+    bonus.active == 0 && bonus.bonusTurn && bonus.turnDeadline! > originalDeadline,
+    'a capture starts a fresh clock for the human bonus turn',
+  );
+  check(
+    bonus.expireTurn(DateTime.fromMillisecondsSinceEpoch(bonus.turnDeadline!)) &&
+        bonus.active == 1 &&
+        !bonus.bonusTurn,
+    'timing out a bonus passes the turn to the next player',
+  );
+
+  final demo = Game(4, ['Бот 1', 'Бот 2'], turnSeconds: 5);
+  demo.tap(0);
+  demo.proposeEnd(1);
+  demo.finishDemo();
+  demo.restartClock(now);
+  check(
+    demo.finished &&
+        demo.finishReason == 'Демонстрация остановлена' &&
+        demo.turnDeadline == null &&
+        demo.colors[0] == 0 &&
+        demo.endRequestedBy == null &&
+        demo.moves.isEmpty &&
+        !demo.expireTurn(deadline),
+    'stopping demo discards pending actions and permanently stops its clock',
+  );
+
+  final full = Game(4, ['Первый', 'Второй'], turnSeconds: 5);
+  full.colors.fillRange(0, 24, 1);
+  full.tap(24);
+  full.pass(automatic: false);
+  check(
+    full.finished &&
+        full.turnDeadline == null &&
+        full.finishReason == 'Нет свободных пересечений',
+    'filling the board finishes without starting another clock',
+  );
+}
+
+void exerciseHardBot() {
+  final weighted = Game(4, ['Бот', 'Игрок'], treasures: [0]);
+  for (final point in [0, 1, 13, 14, 18]) {
+    weighted.colors[point] = 1;
+  }
+  weighted.playBot(2, Random(8), player: 0);
+  final move = weighted.moves.single;
+  check(
+    weighted.territories.single.wall.length == 3 &&
+        weighted.scores2[0] == 4 &&
+        move['gained2'] == 4 &&
+        weighted.colors.where((color) => color == 1).length == 6 &&
+        weighted.active == 1 &&
+        !weighted.bonusTurn,
+    'hard bot prefers a weighted half-cell to a larger geometric capture',
+  );
+
+  final capture = Game(6, ['Бот', 'Игрок']);
+  for (final point in [1, 9, 15, 33, 41, 47]) {
+    capture.colors[point] = 1;
+  }
+  capture.colors[8] = 2;
+  capture.playBot(2, Random(8), player: 0);
+  check(
+    capture.scores2[0] == 4 &&
+        capture.colors[8] == 1 &&
+        capture.moves.single['taken'] == 1 &&
+        capture.active == 1,
+    'hard bot breaks equal area scores by enemy points actually captured',
+  );
 }
 
 void exerciseTreasureReplay() {
@@ -200,10 +357,14 @@ void exerciseTreasureReplay() {
   place(22);
   game.tap(6);
   game.capture([0, 1, 6, 5]);
+  final replacement = game.moves.last;
   check(
     game.territories.length == 1 &&
         game.scores2[0] == 10 &&
-        game.moves.last['gained2'] == 6,
+        replacement['gained2'] == 6 &&
+        replacement['quality'] == 'Замечательный ход' &&
+        (replacement['scores2'] as List).join(',') == '10,0' &&
+        (replacement['evaluation'] as List).length == 2,
     'full treasure replaces the half, and adjacent treasure stays unclaimed',
   );
   game.pass();
@@ -225,6 +386,7 @@ void exerciseTreasureReplay() {
   check(
     replay.position.scores2.join(',') == '4,0' &&
         replay.position.territories.single.wall.join(',') == '0,1,5' &&
+        replay.position.bonusTurn &&
         replay.position.colors[6] == 0,
     'replay restores a half-cell capture no longer on the final board',
   );
@@ -254,6 +416,38 @@ void exerciseTreasureReplay() {
     'restart clears the replay position',
   );
 
+  final rArchive = object(jsonDecode(jsonEncode(saved)));
+  for (final entry in rArchive['moves'] as List) {
+    final move = entry as Map;
+    if (move['action'] != 'Захват') continue;
+    move['territory'] = {
+      'wall': move.remove('wall'),
+      'area2': move.remove('area2'),
+      'player': move['player'],
+    };
+    if ((move.remove('removed') as List).isNotEmpty) {
+      move['replacedWalls'] = ['0,1,5'];
+    }
+  }
+  final archivedRReplay = GameReplay(Game.fromJson(rArchive));
+  for (var i = 0; i < 5; i++) {
+    archivedRReplay.next();
+  }
+  check(
+    archivedRReplay.exact &&
+        archivedRReplay.position.territories.single.wall.join(',') == '0,1,5' &&
+        archivedRReplay.position.scores2[0] == 4,
+    'R archive replays its nested territory exactly',
+  );
+  for (var i = 0; i < 3; i++) {
+    archivedRReplay.next();
+  }
+  check(
+    archivedRReplay.position.territories.single.wall.join(',') == '0,1,6,5' &&
+        archivedRReplay.position.scores2[0] == 10,
+    'R archive removes its previous contour using the recorded wall path',
+  );
+
   for (final move in saved['moves'] as List) {
     (move as Map).remove('wall');
   }
@@ -278,6 +472,8 @@ void exerciseTreasureReplay() {
 
 Future<void> main() async {
   exerciseTurnRules();
+  exerciseTurnClock();
+  exerciseHardBot();
   exerciseTreasureReplay();
   await exerciseEmailCodes();
   final then = Game(4, ['Ход 1', 'Ход 2', 'Ход 3']);
@@ -353,7 +549,22 @@ Future<void> main() async {
         'allowInvites': true,
       });
     }
-    await clients[0].call('/friends/request', {'id': ids[1]});
+    final lookup = await clients[0].call('/friends/find', {
+      'id': ' ${ids[1].toLowerCase()} ',
+    });
+    check(
+      lookup['status'] == 'available' &&
+          object(lookup['player'])['id'] == ids[1],
+      'friend lookup resolves the exact normalized ID',
+    );
+    for (var i = 0; i < 2; i++) {
+      await clients[0].call('/friends/request', {'id': ids[1]});
+    }
+    final incoming = (await clients[1].call('/friends'))['pending'] as List;
+    check(
+      object(incoming.single)['id'] == ids[0],
+      'recipient gets a single request after a retry',
+    );
     await clients[1].call('/friends/answer', {'id': ids[0], 'accept': true});
     final friendly = await clients[0].call('/rooms/create', {
       'size': 4,
@@ -419,11 +630,27 @@ Future<void> main() async {
           (room['delta'] as List)[1 - first] == -25,
       'online rating adjustment',
     );
+    final ranking = (await clients[first].call('/rating'))['players'] as List;
+    final winner = object(ranking[0]), runnerUp = object(ranking[1]);
+    check(
+      winner['id'] == ids[first] &&
+          winner['mmr'] == 125 &&
+          winner['place'] == 1 &&
+          runnerUp['id'] == ids[1 - first] &&
+          runnerUp['mmr'] == 75 &&
+          runnerUp['place'] == 2,
+      'top ranking orders the winner and runner-up by updated MMR',
+    );
     final historyEntry =
         ((await clients[first].call('/history'))['history'] as List).single;
+    final report = Game.fromJson(object(historyEntry['game'])).moves;
+    final last = report.last;
     check(
       historyEntry['rated'] == true &&
-          (object(historyEntry['game'])['moves'] as List).length == 5,
+          report.length == 5 &&
+          last['gained2'] == 1 &&
+          (last['scores2'] as List)[first] == 1 &&
+          (last['evaluation'] as List).length == 2,
       'rated history and per-move report',
     );
     final restarted = DotWarServer(file: state);
@@ -490,6 +717,71 @@ Future<void> main() async {
       'legacy profile can verify its email',
     );
     await exerciseLan(File('${directory.path}/device.json'));
+
+    final timed = await clients[0].call('/rooms/create', {
+      'size': 4,
+      'turnSeconds': 5,
+      'treasures': true,
+    });
+    final timedId = timed['id'];
+    final start = await clients[1].call('/rooms/join', {'room': timedId});
+    final initial = Game.fromJson(object(start['game']));
+    final draft = await clients[initial.active].call('/rooms/move', {
+      'room': timedId,
+      'version': start['version'],
+      'action': 'tap',
+      'vertex': 0,
+    });
+    final deadline = object(draft['game'])['turnDeadline'] as int;
+    check(
+      initial.turnSeconds == 5 &&
+          initial.treasures.isNotEmpty &&
+          deadline == initial.turnDeadline,
+      'timed treasure room starts a clock that drafting does not reset',
+    );
+    final reloaded = DotWarServer(file: state);
+    await reloaded.load();
+    final reloadedRoom = await reloaded.dispatch(
+      '/rooms/state',
+      {'room': timedId},
+      clients[initial.active].token,
+    );
+    final reloadedGame = Game.fromJson(object(reloadedRoom['game']));
+    check(
+      reloadedRoom['version'] == draft['version'] &&
+          reloadedGame.turnSeconds == 5 &&
+          reloadedGame.turnDeadline == deadline &&
+          reloadedGame.placed == 0 &&
+          reloadedGame.treasures.join(',') == initial.treasures.join(','),
+      'server restart preserves the current deadline, draft and treasure layout',
+    );
+    await Future<void>.delayed(
+      Duration(
+        milliseconds: deadline - DateTime.now().millisecondsSinceEpoch + 20,
+      ),
+    );
+    final expired = await clients[initial.active].call('/rooms/move', {
+      'room': timedId,
+      'version': draft['version'],
+      'action': 'pass',
+    });
+    final next = Game.fromJson(object(expired['game']));
+    check(
+      next.active == 1 - initial.active &&
+          next.colors[0] == 0 &&
+          next.moves.single['action'] == 'Пропуск по времени' &&
+          next.moves.single['vertex'] == null &&
+          next.turnDeadline! > deadline,
+      'server rejects late confirmation and starts the next turn',
+    );
+    final observed = await clients[next.active].call('/rooms/state', {
+      'room': timedId,
+      'version': draft['version'],
+    });
+    check(
+      observed['version'] == expired['version'],
+      'both clients see the same expired turn',
+    );
   } finally {
     for (final client in clients) {
       client.close();
@@ -499,7 +791,7 @@ Future<void> main() async {
   }
 
   stdout.writeln(
-    'OK: email verification, turns, weighted treasure capture, replay, two-player online and LAN games, history, MMR, friends and persistence.',
+    'OK: email verification, turns, bots, weighted treasure capture, replay, online and LAN games, turn timeout, history, ranking, friends and persistence.',
   );
 }
 

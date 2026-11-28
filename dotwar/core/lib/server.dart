@@ -258,6 +258,22 @@ class DotWarServer {
     return value.trim();
   }
 
+  String _friendId(Json data) {
+    final id = _text(data, 'id').toUpperCase();
+    if (!RegExp(r'^[A-Z0-9]{8}$').hasMatch(id)) {
+      throw const ApiError('Введите ID из восьми букв или цифр');
+    }
+    return id;
+  }
+
+  String _friendStatus(Json account, Json other) {
+    if (account['id'] == other['id']) return 'self';
+    if ((account['friends'] as List).contains(other['id'])) return 'friends';
+    if ((account['pending'] as List).contains(other['id'])) return 'incoming';
+    if ((other['pending'] as List).contains(account['id'])) return 'sent';
+    return 'available';
+  }
+
   String _password(Json data) {
     final value = data['password'];
     if (value is! String || value.length < 8 || value.length > 128) {
@@ -386,6 +402,7 @@ class DotWarServer {
     'host': room['host'],
     'name': room['name'],
     'size': room['size'],
+    'turnSeconds': room['turnSeconds'] ?? 0,
     'rated': room['rated'],
     'treasures': room['treasures'] == true,
     'guest': room['guest'],
@@ -397,6 +414,7 @@ class DotWarServer {
       'delta': room['delta'],
       if (room['archiveId'] != null) 'archiveId': room['archiveId'],
       if (room['finishedAt'] != null) 'finishedAt': room['finishedAt'],
+      'serverTime': DateTime.now().millisecondsSinceEpoch,
     },
   };
 
@@ -412,6 +430,16 @@ class DotWarServer {
       () => <String, List>{},
     ) as Map;
     return scopes.putIfAbsent(localOwner, () => <Json>[]) as List;
+  }
+
+  // Reconcile the server deadline before returning game state or accepting a
+  // move. No background loop advances unattended rooms.
+  bool _expireRoomTurn(Json room) {
+    final game = _games[room['id']];
+    if (game == null || !game.expireTurn(DateTime.now())) return false;
+    room['version'] = (room['version'] as int) + 1;
+    if (game.finished) _recordRoom(room, game);
+    return true;
   }
 
   void _recordRoom(Json room, Game game) {
@@ -457,6 +485,7 @@ class DotWarServer {
         'service': 'DotWar',
         'protocol': 1,
         'lan': lanOnly,
+        'turnClock': true,
       };
     if (route == '/lan/session' && lanOnly) {
       final name = _text(data, 'name', max: 16);
@@ -629,30 +658,47 @@ class DotWarServer {
           'pending': (account['pending'] as List)
               .map((id) => _public(_accounts[id]!))
               .toList(),
-          'invites': (account['invites'] as List).where((entry) {
-            final room = _rooms[entry['room']];
-            return room != null && room['guest'] == null;
-          }).toList(),
+          'invites': [
+            for (final entry in account['invites'] as List)
+              if (_rooms[entry['room']] case final Json room
+                  when room['guest'] == null)
+                {
+                  ...entry as Map<String, dynamic>,
+                  'treasures': room['treasures'] == true,
+                  'turnSeconds': room['turnSeconds'] ?? 0,
+                },
+          ],
+        };
+      case '/friends/find':
+        final other = _accounts[_friendId(data)];
+        if (other == null) return {'status': 'not_found'};
+        return {
+          'player': _public(other),
+          'status': _friendStatus(account, other),
         };
       case '/friends/request':
-        final id = _text(data, 'id', max: 8).toUpperCase();
+        final id = _friendId(data);
         final other = _accounts[id];
-        if (other == null || id == me)
+        if (other == null)
           throw const ApiError('Игрок с таким ID не найден', 404);
-        if (!(account['friends'] as List).contains(id) &&
-            !(other['pending'] as List).contains(me))
-          (other['pending'] as List).add(me);
+        final status = _friendStatus(account, other);
+        if (status == 'self') {
+          throw const ApiError('Нельзя отправить запрос самому себе');
+        }
+        if (status != 'available') return {'status': status};
+        (other['pending'] as List).add(me);
         await _save();
-        return {};
+        return {'status': 'sent'};
       case '/friends/answer':
-        final id = _text(data, 'id', max: 8).toUpperCase();
+        final id = _friendId(data);
         if (!(account['pending'] as List).remove(id))
           throw const ApiError('Запрос не найден', 404);
         final other = _accounts[id]!;
-        if (data['accept'] == true &&
-            !(account['friends'] as List).contains(id)) {
-          (account['friends'] as List).add(id);
-          (other['friends'] as List).add(me);
+        if (data['accept'] == true) {
+          final friends = account['friends'] as List;
+          final otherFriends = other['friends'] as List;
+          if (!friends.contains(id)) friends.add(id);
+          if (!otherFriends.contains(me)) otherFriends.add(me);
           (other['pending'] as List).remove(me);
         }
         await _save();
@@ -672,11 +718,17 @@ class DotWarServer {
                   r['guest'] == null && r['private'] == false,
             )
             .take(100);
-        return {'rooms': entries.map((r) => _roomView(r, me)).toList()};
+        return {
+          'rooms': entries.map((r) => _roomView(r, me)).toList(),
+          'turnClock': true,
+        };
       case '/rooms/create':
         final size = data['size'];
         if (size is! int || size < 4 || size > 20)
           throw const ApiError('Выберите поле 4–20');
+        final turnSeconds = data['turnSeconds'] ?? 0;
+        if (turnSeconds is! int || !Game.validTurnSeconds(turnSeconds))
+          throw const ApiError('Выберите время хода от 5 до 120 секунд');
         final current = _rooms.values
             .where((r) => r['host'] == me && r['guest'] == null)
             .length;
@@ -699,6 +751,7 @@ class DotWarServer {
           'host': me,
           'name': name,
           'size': size,
+          'turnSeconds': turnSeconds,
           'rated': !lanOnly && friend == null && data['rated'] == true,
           'treasures': data['treasures'] == true,
           'private': friend != null,
@@ -718,7 +771,10 @@ class DotWarServer {
         return _roomView(room, me, includeGame: true);
       case '/rooms/join':
         final room = _room(data);
-        if (_member(room, me)) return _roomView(room, me, includeGame: true);
+        if (_member(room, me)) {
+          if (_expireRoomTurn(room)) await _save();
+          return _roomView(room, me, includeGame: true);
+        }
         if (room['guest'] != null ||
             (room['private'] == true && room['invited'] != me))
           throw const ApiError('К этой игре нельзя присоединиться', 409);
@@ -731,9 +787,16 @@ class DotWarServer {
         final size = room['size'] as int;
         final players = [display(host), display(account)];
         final active = _secure.nextInt(2);
+        final turnSeconds = room['turnSeconds'] as int? ?? 0;
         _games[room['id'] as String] = room['treasures'] == true
-            ? Game.withTreasures(size, players, active: active, random: _secure)
-            : Game(size, players, active: active);
+            ? Game.withTreasures(
+                size,
+                players,
+                active: active,
+                random: _secure,
+                turnSeconds: turnSeconds,
+              )
+            : Game(size, players, active: active, turnSeconds: turnSeconds);
         (account['invites'] as List).removeWhere(
           (v) => v['room'] == room['id'],
         );
@@ -743,6 +806,10 @@ class DotWarServer {
         final room = _room(data);
         if (!_member(room, me))
           throw const ApiError('Игра доступна только участникам', 403);
+        if (_expireRoomTurn(room)) {
+          await _save();
+          return _roomView(room, me, includeGame: true);
+        }
         if (data['version'] == room['version']) return {'unchanged': true};
         return _roomView(room, me, includeGame: true);
       case '/rooms/cancel':
@@ -756,6 +823,10 @@ class DotWarServer {
         final room = _room(data);
         if (!_member(room, me))
           throw const ApiError('Игра доступна только участникам', 403);
+        if (_expireRoomTurn(room)) {
+          await _save();
+          return _roomView(room, me, includeGame: true);
+        }
         if (data['version'] != room['version'])
           throw const ApiError('Позиция обновилась. Повторите действие', 409);
         final game =
