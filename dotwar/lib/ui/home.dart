@@ -144,64 +144,111 @@ class _DesktopHome extends StatelessWidget {
   final Session session;
   final ValueChanged<int> navigate, openMode;
 
+  static const _destinations = [
+    (Icons.grid_view_rounded, 'Играть', null),
+    (Icons.people_outline, 'Контакты', 1),
+    (Icons.emoji_events_outlined, 'Рейтинг', 3),
+    (Icons.settings_outlined, 'Настройки', 4),
+  ];
+
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(context);
+    final portrait = isPortraitTabletLayout(context);
+    final content = DesktopBody(
+      maxWidth: 1190,
+      child: desktopStack([
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Играть',
+                style: TextStyle(
+                  fontSize: 27,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -.7,
+                ),
+              ),
+            ),
+            IconButton.outlined(
+              tooltip: p.dark ? 'Светлая тема' : 'Тёмная тема',
+              onPressed: session.toggleTheme,
+              icon: Icon(
+                p.dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+                size: 20,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        const TerritoryBanner(),
+        const SizedBox(height: 23),
+        const Text(
+          'Режимы игры',
+          style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 12),
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (index, mode) in _gameModes.indexed) ...[
+                if (index > 0) const SizedBox(width: 12),
+                Expanded(child: _modeCard(context, index, mode)),
+              ],
+            ],
+          ),
+        ),
+      ]),
+    );
     return Scaffold(
       body: SafeArea(
+        child: Flex(
+          direction: portrait ? Axis.vertical : Axis.horizontal,
+          children: portrait
+              ? [
+                  _topBar(context),
+                  Divider(height: 1, thickness: 1, color: p.line),
+                  Expanded(child: content),
+                ]
+              : [
+                  SizedBox(width: 218, child: _sidebar(context)),
+                  VerticalDivider(width: 1, thickness: 1, color: p.line),
+                  Expanded(child: content),
+                ],
+        ),
+      ),
+    );
+  }
+
+  Widget _topBar(BuildContext context) {
+    final p = Palette.of(context);
+    return Material(
+      color: p.dark ? const Color(0xff211f1f) : Colors.white,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
         child: Row(
           children: [
-            SizedBox(width: 218, child: _sidebar(context)),
-            VerticalDivider(width: 1, thickness: 1, color: p.line),
-            Expanded(
-              child: DesktopBody(
-                maxWidth: 1190,
-                child: desktopStack([
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Играть',
-                          style: TextStyle(
-                            fontSize: 27,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -.7,
-                          ),
-                        ),
-                      ),
-                      IconButton.outlined(
-                        tooltip: p.dark ? 'Светлая тема' : 'Тёмная тема',
-                        onPressed: session.toggleTheme,
-                        icon: Icon(
-                          p.dark
-                              ? Icons.light_mode_outlined
-                              : Icons.dark_mode_outlined,
-                          size: 20,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  const TerritoryBanner(),
-                  const SizedBox(height: 23),
-                  const Text(
-                    'Режимы игры',
-                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 12),
-                  IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final (index, mode) in _gameModes.indexed) ...[
-                          if (index > 0) const SizedBox(width: 12),
-                          Expanded(child: _modeCard(context, index, mode)),
-                        ],
-                      ],
-                    ),
-                  ),
-                ]),
+            const Expanded(child: Brand()),
+            for (final (icon, label, index) in _destinations)
+              if (index != null)
+                IconButton(
+                  tooltip: label,
+                  icon: Icon(icon),
+                  onPressed: () => navigate(index),
+                ),
+            IconButton(
+              tooltip: 'Профиль',
+              onPressed: () => navigate(0),
+              icon: Avatar(
+                value: session.profile?['avatar'] as String? ?? '',
+                size: 30,
               ),
+            ),
+            IconButton(
+              tooltip: 'Выйти из аккаунта',
+              onPressed: () => _confirmLogout(context, session),
+              icon: Icon(Icons.logout_rounded, color: p.red),
             ),
           ],
         ),
@@ -228,23 +275,10 @@ class _DesktopHome extends StatelessWidget {
                     child: Brand(),
                   ),
                   const SizedBox(height: 24),
-                  _destination(context, Icons.grid_view_rounded, 'Играть'),
-                  const SizedBox(height: 4),
-                  _destination(context, Icons.people_outline, 'Контакты', 1),
-                  const SizedBox(height: 4),
-                  _destination(
-                    context,
-                    Icons.emoji_events_outlined,
-                    'Рейтинг',
-                    3,
-                  ),
-                  const SizedBox(height: 4),
-                  _destination(
-                    context,
-                    Icons.settings_outlined,
-                    'Настройки',
-                    4,
-                  ),
+                  for (final (icon, label, index) in _destinations) ...[
+                    if (index != null) const SizedBox(height: 4),
+                    _destination(context, icon, label, index),
+                  ],
                   const Spacer(),
                   const SizedBox(height: 16),
                   const Divider(height: 13),
@@ -598,8 +632,8 @@ class SettingsPage extends StatelessWidget {
                 top: false,
                 child: LayoutBuilder(
                   builder: (context, constraints) {
-                    final desktop =
-                        constraints.maxWidth >= 850;
+                    final portrait = isPortraitTabletLayout(context);
+                    final desktop = constraints.maxWidth >= 850 || portrait;
 
                     return SingleChildScrollView(
                       padding: EdgeInsets.fromLTRB(
@@ -617,7 +651,7 @@ class SettingsPage extends StatelessWidget {
                             crossAxisAlignment:
                             CrossAxisAlignment.stretch,
                             children: [
-                              if (desktop)
+                              if (desktop && !portrait)
                                 Row(
                                   crossAxisAlignment:
                                   CrossAxisAlignment.start,
@@ -1453,104 +1487,72 @@ class ProfilePage extends StatelessWidget {
                       gap(),
 
                       if (desktop) ...[
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              flex: 6,
-                              child: section(
-                                'Игровая статистика',
-                                'Твои результаты на поле',
-                                _statisticsGrid(context, metrics),
-                              ),
+                        DesktopColumns(
+                          primaryFlex: 6,
+                          secondaryFlex: 5,
+                          primary: section(
+                            'Игровая статистика',
+                            'Твои результаты на поле',
+                            _statisticsGrid(context, metrics),
+                          ),
+                          secondary: section(
+                            'Рейтинг',
+                            'Твоя позиция среди игроков',
+                            _ratingSection(
+                              context,
+                              rank: rank,
+                              mmr: mmr,
+                              place: place,
+                              progress: rankProgress,
+                              nextRank: profile['nextRank']?.toString(),
+                              history: mmrHistory,
                             ),
-                            const SizedBox(width: 22),
-                            Expanded(
-                              flex: 5,
-                              child: section(
-                                'Рейтинг',
-                                'Твоя позиция среди игроков',
-                                _ratingSection(
-                                  context,
-                                  rank: rank,
-                                  mmr: mmr,
-                                  place: place,
-                                  progress: rankProgress,
-                                  nextRank:
-                                  profile['nextRank']?.toString(),
-                                  history: mmrHistory,
-                                ),
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
 
                         gap(),
 
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              flex: 6,
-                              child: section(
-                                'Последние матчи',
-                                'Твои недавние сражения',
-                                _recentMatches(
-                                  context,
-                                  recentMatches,
-                                ),
-                              ),
+                        DesktopColumns(
+                          primaryFlex: 6,
+                          secondaryFlex: 5,
+                          primary: section(
+                            'Последние матчи',
+                            'Твои недавние сражения',
+                            _recentMatches(context, recentMatches),
+                          ),
+                          secondary: section(
+                            'Достижения',
+                            'Награды за твои успехи',
+                            _achievements(
+                              context,
+                              totalGames ?? 0,
+                              wins ?? 0,
+                              currentStreak ?? 0,
+                              bestStreak ?? 0,
                             ),
-                            const SizedBox(width: 22),
-                            Expanded(
-                              flex: 5,
-                              child: section(
-                                'Достижения',
-                                'Награды за твои успехи',
-                                _achievements(
-                                  context,
-                                  totalGames ?? 0,
-                                  wins ?? 0,
-                                  currentStreak ?? 0,
-                                  bestStreak ?? 0,
-                                ),
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
 
                         gap(),
 
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              flex: 6,
-                              child: section(
-                                'Игровая активность',
-                                'Предпочитаемые режимы',
-                                _modeStatistics(
-                                  context,
-                                  singleGames,
-                                  lanGames,
-                                  onlineGames,
-                                ),
-                              ),
+                        DesktopColumns(
+                          primaryFlex: 6,
+                          secondaryFlex: 5,
+                          primary: section(
+                            'Игровая активность',
+                            'Предпочитаемые режимы',
+                            _modeStatistics(
+                              context,
+                              singleGames,
+                              lanGames,
+                              onlineGames,
                             ),
-                            const SizedBox(width: 22),
-                            Expanded(
-                              flex: 5,
-                              child: section(
-                                'Сообщество',
-                                'Твой профиль в DotWar',
-                                _socialSection(
-                                  context,
-                                  friendsCount,
-                                  registered,
-                                ),
-                              ),
-                            ),
-                          ],
+                          ),
+                          secondary: section(
+                            'Сообщество',
+                            'Твой профиль в DotWar',
+                            _socialSection(context, friendsCount, registered),
+                          ),
                         ),
                       ] else ...[
                         section(
@@ -3677,6 +3679,10 @@ class _RankingPageState extends State<RankingPage> {
                         ],
                       ];
                       if (desktop) {
+                        final standingsCard = DesktopCard(
+                          child: desktopStack(standings),
+                        );
+                        final portrait = isPortraitTabletLayout(context);
                         return RefreshIndicator(
                           onRefresh: _reload,
                           child: ListView(
@@ -3685,16 +3691,21 @@ class _RankingPageState extends State<RankingPage> {
                             children: [
                               _heading(),
                               const SizedBox(height: 24),
-                              DesktopColumns(
-                                primaryFlex: 5,
-                                secondaryFlex: 2,
-                                primary: DesktopCard(
-                                  child: desktopStack(standings),
+                              if (portrait) ...[
+                                if (current != null) ...[
+                                  _myPosition(current, desktop: true),
+                                  const SizedBox(height: 20),
+                                ],
+                                standingsCard,
+                              ] else
+                                DesktopColumns(
+                                  primaryFlex: 5,
+                                  secondaryFlex: 2,
+                                  primary: standingsCard,
+                                  secondary: current == null
+                                      ? const SizedBox.shrink()
+                                      : _myPosition(current, desktop: true),
                                 ),
-                                secondary: current == null
-                                    ? const SizedBox.shrink()
-                                    : _myPosition(current, desktop: true),
-                              ),
                             ],
                           ),
                         );
@@ -4718,38 +4729,23 @@ class _FriendsPageState extends State<FriendsPage> {
                           const AlwaysScrollableScrollPhysics(),
                           children: [
                             if (desktop)
-                              Row(
-                                crossAxisAlignment:
-                                CrossAxisAlignment.start,
-                                children: [
-                                  Expanded(
-                                    child: _sectionCard(
-                                      context,
-                                      title: 'Контакты',
-                                      subtitle:
-                                      'Ваши друзья и игроки',
-                                      icon: Icons.people_outline_rounded,
-                                      child: Column(
-                                        children: contacts,
-                                      ),
-                                    ),
-                                  ),
-
-                                  const SizedBox(width: 20),
-
-                                  Expanded(
-                                    child: _sectionCard(
-                                      context,
-                                      title: 'Входящие',
-                                      subtitle:
-                                      'Запросы и приглашения',
-                                      icon: Icons.inbox_outlined,
-                                      child: Column(
-                                        children: requests,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                              DesktopColumns(
+                                primaryFlex: 1,
+                                secondaryFlex: 1,
+                                primary: _sectionCard(
+                                  context,
+                                  title: 'Контакты',
+                                  subtitle: 'Ваши друзья и игроки',
+                                  icon: Icons.people_outline_rounded,
+                                  child: Column(children: contacts),
+                                ),
+                                secondary: _sectionCard(
+                                  context,
+                                  title: 'Входящие',
+                                  subtitle: 'Запросы и приглашения',
+                                  icon: Icons.inbox_outlined,
+                                  child: Column(children: requests),
+                                ),
                               )
                             else ...[
                               _sectionCard(

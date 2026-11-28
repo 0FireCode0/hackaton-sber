@@ -9,17 +9,73 @@ import 'ui/auth.dart';
 import 'ui/design.dart';
 import 'ui/home.dart';
 
-Future <void> main() async{
+
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  if (!kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.android ||
-          defaultTargetPlatform == TargetPlatform.iOS)) {
-    await SystemChrome.setPreferredOrientations([
-      DeviceOrientation.portraitUp,
-    ]);
+
+  final platform = defaultTargetPlatform;
+
+  final isMobile = !kIsWeb &&
+      (platform == TargetPlatform.android ||
+          platform == TargetPlatform.iOS);
+
+  final isDesktop = !kIsWeb &&
+      (platform == TargetPlatform.windows ||
+          platform == TargetPlatform.macOS ||
+          platform == TargetPlatform.linux);
+
+  // Телефоны и планшеты
+  if (isMobile) {
+    final view = WidgetsBinding.instance.platformDispatcher.views.first;
+
+    final screenSize = view.physicalSize / view.devicePixelRatio;
+
+    // 600 логических пикселей — граница планшета
+    final isTablet = screenSize.shortestSide >= 600;
+
+    await SystemChrome.setPreferredOrientations(
+      isTablet
+          ? const [
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.portraitDown,
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]
+          : const [
+        DeviceOrientation.portraitUp,
+      ],
+    );
   }
+
+  // ПК
+  if (isDesktop) {
+    await windowManager.ensureInitialized();
+
+    await windowManager.waitUntilReadyToShow(
+      const WindowOptions(
+        size: Size(1280, 720),
+        center: true,
+        title: 'DotWar',
+      ),
+          () async {
+        // Минимальный размер окна
+        await windowManager.setMinimumSize(
+          const Size(960, 540),
+        );
+
+        // Фиксированное соотношение сторон 16:9
+        await windowManager.setAspectRatio(16 / 9);
+
+        await windowManager.show();
+        await windowManager.focus();
+      },
+    );
+  }
+
   final session = Session();
+
   runApp(DotWarApp(session));
+
   unawaited(session.initialize());
 }
 

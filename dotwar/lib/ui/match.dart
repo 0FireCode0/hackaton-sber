@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:dotwar_core/client.dart';
@@ -8,6 +9,9 @@ import 'package:flutter/material.dart';
 
 import 'design.dart';
 import 'desktop.dart';
+
+Future<Game> _calculateBotMove(Game game, int level, int seed) =>
+    Isolate.run(() => game..playBot(level, Random(seed), player: 1));
 
 class MatchPage extends StatefulWidget {
   const MatchPage.local(
@@ -81,9 +85,11 @@ class _MatchPageState extends State<MatchPage> {
 
   void _applyRoom(Json update) {
     if (!mounted) return;
+    final unchanged = update['unchanged'] == true;
+    if (unchanged && _networkError == null) return;
     setState(() {
       _networkError = null;
-      if (update['unchanged'] != true) {
+      if (!unchanged) {
         _room = update;
         if (update['game'] != null) {
           _game = Game.fromJson(object(update['game']));
@@ -106,7 +112,10 @@ class _MatchPageState extends State<MatchPage> {
         _applyRoom(update);
       }
     } catch (e) {
-      if (mounted && !_busy) setState(() => _networkError = e.toString());
+      final message = e.toString();
+      if (mounted && !_busy && _networkError != message) {
+        setState(() => _networkError = message);
+      }
     } finally {
       _fetching = false;
     }
@@ -169,21 +178,26 @@ class _MatchPageState extends State<MatchPage> {
     final game = _game;
     if (game == null || !_botTurn || game.endRequestedBy != null) return;
     final turn = game.moves.length;
-    _botTimer = Timer(const Duration(milliseconds: 360), () {
-      if (!mounted ||
-          !_botTurn ||
-          _game != game ||
-          game.moves.length != turn ||
-          game.endRequestedBy != null) {
-        return;
-      }
+    bool stillBotTurn() =>
+        mounted &&
+        _botTurn &&
+        identical(_game, game) &&
+        game.moves.length == turn &&
+        game.endRequestedBy == null;
+    _botTimer = Timer(const Duration(milliseconds: 360), () async {
+      if (!stillBotTurn()) return;
       try {
-        game.playBot(widget.bot!, _random, player: 1);
-        setState(() {});
+        final next = await _calculateBotMove(
+          game,
+          widget.bot!,
+          _random.nextInt(1 << 32),
+        );
+        if (!stillBotTurn()) return;
+        setState(() => _game = next);
         _saveFinished();
         _scheduleBot();
-      } on GameRule catch (e) {
-        toast(context, e);
+      } catch (e) {
+        if (mounted && stillBotTurn()) toast(context, e);
       }
     });
   }
@@ -410,6 +424,52 @@ class _MatchPageState extends State<MatchPage> {
       ],
     );
 
+    Widget boardCard(Widget field) => DesktopCard(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Игровое поле',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
+                ),
+              ),
+              muted(context, '${game.size} × ${game.size}'),
+            ],
+          ),
+          const SizedBox(height: 14),
+          field,
+        ],
+      ),
+    );
+
+    Widget matchPanels({required bool portrait}) {
+      final scores = DesktopCard(
+        label: 'Счёт партии',
+        icon: Icons.scoreboard_outlined,
+        child: scoresPanel(true),
+      );
+      final actions = DesktopCard(
+        label: game.finished ? 'Результат' : 'Действия',
+        icon: game.finished
+            ? Icons.emoji_events_outlined
+            : Icons.touch_app_outlined,
+        child: controls(desktop: true),
+      );
+      return portrait
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: scores),
+                const SizedBox(width: 14),
+                Expanded(child: actions),
+              ],
+            )
+          : desktopStack([scores, const SizedBox(height: 14), actions]);
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.mode),
@@ -427,7 +487,26 @@ class _MatchPageState extends State<MatchPage> {
         top: true,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            if (constraints.maxWidth >= desktopBreakpoint) {
+            if (isPortraitTabletLayout(context)) {
+              return DesktopBody(
+                maxWidth: 820,
+                child: desktopStack([
+                  boardCard(
+                    Center(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: constraints.maxHeight * .55,
+                        ),
+                        child: board,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  matchPanels(portrait: true),
+                ]),
+              );
+            }
+            if (isDesktopLayout(context)) {
               return DesktopBody(
                 scroll: constraints.maxHeight < 416,
                 child: SizedBox(
@@ -436,29 +515,7 @@ class _MatchPageState extends State<MatchPage> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Expanded(
-                        child: DesktopCard(
-                          padding: const EdgeInsets.all(18),
-                          child: Column(
-                            children: [
-                              Row(
-                                children: [
-                                  const Expanded(
-                                    child: Text(
-                                      'Игровое поле',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.w800,
-                                        fontSize: 18,
-                                      ),
-                                    ),
-                                  ),
-                                  muted(context, '${game.size} × ${game.size}'),
-                                ],
-                              ),
-                              const SizedBox(height: 14),
-                              Expanded(child: Center(child: board)),
-                            ],
-                          ),
-                        ),
+                        child: boardCard(Expanded(child: Center(child: board))),
                       ),
                       const SizedBox(width: 20),
                       SizedBox(
@@ -466,21 +523,7 @@ class _MatchPageState extends State<MatchPage> {
                             .clamp(290, 360)
                             .toDouble(),
                         child: SingleChildScrollView(
-                          child: desktopStack([
-                            DesktopCard(
-                              label: 'Счёт партии',
-                              icon: Icons.scoreboard_outlined,
-                              child: scoresPanel(true),
-                            ),
-                            const SizedBox(height: 14),
-                            DesktopCard(
-                              label: game.finished ? 'Результат' : 'Действия',
-                              icon: game.finished
-                                  ? Icons.emoji_events_outlined
-                                  : Icons.touch_app_outlined,
-                              child: controls(desktop: true),
-                            ),
-                          ]),
+                          child: matchPanels(portrait: false),
                         ),
                       ),
                     ],
@@ -550,13 +593,15 @@ class GameBoard extends StatelessWidget {
                                     .clamp(0, game.size);
                             onTap!(y * game.stride + x);
                           },
-                    child: CustomPaint(
-                      size: Size.square(edge),
-                      painter: _BoardPainter(
-                        game,
-                        Palette.of(context),
-                        inset,
-                        preview,
+                    child: RepaintBoundary(
+                      child: CustomPaint(
+                        size: Size.square(edge),
+                        painter: _BoardPainter(
+                          game,
+                          Palette.of(context),
+                          inset,
+                          preview,
+                        ),
                       ),
                     ),
                   ),
