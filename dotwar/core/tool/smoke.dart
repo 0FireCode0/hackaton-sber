@@ -427,20 +427,27 @@ void exerciseLegacyThreePlayerReplay() {
     // Old archives are still readable even though this mode cannot start.
   }
   final snapshot = Game(4, players.take(2).toList()).toJson();
-  final replay = GameReplay(Game.fromJson({
+  final archived = Game.fromJson({
     ...snapshot,
     'players': players,
+    'active': 2,
     'finished': true,
     'colors': [1, 2, 3, ...List.filled(22, 0)],
     'moves': [
       for (var i = 0; i < players.length; i++)
         {'player': i, 'vertex': i, 'action': 'Точка'},
     ],
-  }));
+  });
+  check(
+    archived.finished && archived.players[archived.active] == players.last,
+    'old three-player match still loads from history',
+  );
+  final replay = GameReplay(archived);
   replay.next();
   replay.next();
   check(
-    replay.position.players[replay.position.active] == 'Третий' &&
+    replay.exact &&
+        replay.position.players[replay.position.active] == players.last &&
         replay.position.colors[2] == 0,
     'a replay still shows the third player before their turn',
   );
@@ -619,6 +626,11 @@ Future<void> main() async {
       object(persisted['profile'])['mmr'] == 125,
       'ratings and sessions persist across restarts',
     );
+    await exercisePresence(
+      restarted,
+      clients[first].token!,
+      clients[1 - first].token!,
+    );
     final archived = [
       for (final client in clients)
         object(
@@ -717,6 +729,51 @@ Future<void> main() async {
   stdout.writeln(
     'OK: direct registration, turns, bots, weighted treasure capture, replay, online and LAN games, turn timeout, history, ranking, friends and persistence.',
   );
+}
+
+Future<void> exercisePresence(
+  DotWarServer server,
+  String observerToken,
+  String friendToken,
+) async {
+  await server.listen(InternetAddress.loopbackIPv4, 0);
+  final uri = Uri.parse('http://127.0.0.1:${server.port}');
+  final observer = DotWarClient.network(uri)..token = observerToken;
+  final friend = DotWarClient.network(uri);
+
+  Future<Object?> friendOnline(DotWarClient client) async {
+    final list = (await client.call('/friends'))['friends'] as List;
+    return object(list.single)['online'];
+  }
+
+  try {
+    check(
+      await friendOnline(observer) == false,
+      'presence starts offline after a server restart',
+    );
+    for (final token in [null, '!' * 48]) {
+      friend.token = token;
+      check(
+        (await friend.call('/health'))['status'] == 'ok' &&
+            await friendOnline(observer) == false,
+        'anonymous or invalid health checks do not mark a friend online',
+      );
+    }
+    friend.token = friendToken;
+    await friend.call('/health');
+    check(
+      await friendOnline(observer) == true,
+      'an authenticated HTTP health heartbeat marks a friend online',
+    );
+    check(
+      await friendOnline(friend) == true,
+      'ordinary authenticated requests also mark the caller online',
+    );
+  } finally {
+    observer.close();
+    friend.close();
+    await server.close();
+  }
 }
 
 Future<void> exerciseLan(File deviceFile) async {

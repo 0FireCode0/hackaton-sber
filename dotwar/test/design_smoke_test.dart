@@ -96,12 +96,13 @@ void main() {
     tester,
   ) async {
     setScreen(tester, const Size(1024, 768));
+    final client = DotWarClient.local(DotWarServer());
+    addTearDown(client.close);
     final session = Session()
       ..loading = false
+      ..client = client
       ..profile = {'name': 'Рома'};
     await tester.pumpWidget(DotWarApp(session));
-    await tester.tap(find.text('Играть'));
-    await tester.pumpAndSettle();
     await tester.tap(find.text('На одном устройстве'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Начать игру'));
@@ -274,7 +275,12 @@ void main() {
       ..profile = object(credentials['profile']);
     await tester.pumpWidget(MaterialApp(home: FriendsPage(session)));
     await tester.pumpAndSettle();
-    final field = find.byType(TextField);
+    await tester.tap(find.byTooltip('Добавить в друзья'));
+    await tester.pumpAndSettle();
+    final field = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextField),
+    );
     expect(field, findsOneWidget);
     await tester.enterText(field, 'ABCD1234');
     expect(find.text('ABCD1234'), findsOneWidget);
@@ -309,13 +315,23 @@ void main() {
     await tester.pumpWidget(screen(sender));
     await tester.pumpAndSettle();
     final id = (recipient.profile!['id'] as String).toLowerCase();
-    await tester.enterText(find.byType(TextField), 'ID: $id');
+    await tester.tap(find.byTooltip('Добавить в друзья'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'ID: $id',
+    );
     await tester.tap(find.text('Найти по ID'));
     await tester.pumpAndSettle();
     expect(find.text('Второй'), findsOneWidget);
     await tester.tap(find.text('Отправить запрос'));
     await tester.pumpAndSettle();
     expect(find.text('Запрос отправлен. Ожидает ответа.'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
 
     await tester.pumpWidget(screen(recipient));
     await tester.pumpAndSettle();

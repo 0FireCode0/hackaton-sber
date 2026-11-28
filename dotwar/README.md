@@ -15,6 +15,7 @@
   В «Профиль → История игр» видны дата и время, имена, итог и счёт. Откройте запись и нажмите «Воспроизвести партию», чтобы листать ходы или включить автоматический показ. В старых записях без контуров при повторе видны точки и итоговая доска; промежуточные контуры восстановить нельзя.
 - Рейтинговая игра меняет MMR на 25 за победу и поражение. Нижняя граница MMR — 0. «Титан» начинается с 801 MMR, чтобы диапазоны званий не пересекались. Дружеские игры, LAN и бот идут без рейтинга.
 - Сохраните код восстановления, показанный при регистрации. Восстановление через него работает без почтового сервиса.
+- В списке друзей виден статус присутствия: «В сети» означает, что сервер получил запрос от игрока за последние 30 секунд.
 
 ### Стратегии бота и демонстрация
 
@@ -36,6 +37,7 @@ flutter run -d macos
 Адрес HTTPS-сервера задаётся через `--dart-define=DOTWAR_ENDPOINT=https://parlingmap.ru/dotwar/api` при сборке. Команда `bash tools/release/build-local.sh` собирает macOS `.dmg`, Android `.apk` и неподписанную сборку iOS `.ipa`, если установлены Xcode, Android SDK и необходимые средства сборки. Можно передать `macos`, `android` или `ios`, чтобы собрать одну платформу. Результаты появляются в `release/`.
 
 - Android APK для установки вне магазина собирается с локальной отладочной подписью. Для Play Store включите свою release-подпись.
+  Для сборки используйте Android SDK с платформой и NDK из Flutter и JDK 17 или 21; проект использует AGP 8.13.2 и Gradle 8.14.
 - Для установки на физический iPhone настройте Apple Development Team и сертификат в Xcode. Для распространения используйте подписанную сборку `flutter build ipa` и свой Apple Developer Account.
 - `.github/workflows/dotwar-ios.yml` собирает неподписанный IPA, если на Mac нет нужной платформы Xcode.
 - `.github/workflows/dotwar-windows.yml` собирает установщик Windows x64 через Inno Setup. Результат публикуется артефактом GitHub Actions.
@@ -72,7 +74,7 @@ flutter run -d macos
 
 ```sh
 flutter analyze
-flutter test test/design_smoke_test.dart test/registration_test.dart test/replay_test.dart
+flutter test test/design_smoke_test.dart test/responsive_layout_test.dart test/registration_test.dart test/replay_test.dart
 cd core
 dart pub get
 dart run tool/smoke.dart

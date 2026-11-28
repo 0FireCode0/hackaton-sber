@@ -43,6 +43,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
+          name: DotWar-Windows-x64-portable
+          path: dotwar/build/windows/x64/runner/Release/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
           name: DotWar-Windows-x64-Setup
           path: dotwar/release/DotWar-Windows-x64-Setup.exe
           if-no-files-found: error

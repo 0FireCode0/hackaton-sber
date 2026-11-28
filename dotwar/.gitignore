@@ -10,6 +10,8 @@
 /ios/Flutter/ephemeral/
 **/Flutter/ephemeral/
 .flutter-plugins-dependencies
+.flutter
+.flutter_tool_state
 .idea/
 *.iml
 *.swp
