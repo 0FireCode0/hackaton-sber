@@ -193,7 +193,7 @@ void main() {
     final board = find.byType(GameBoard);
     for (
       var i = 0;
-      i < 50 && tester.widget<GameBoard>(board).game.active == 1;
+      i < 150 && tester.widget<GameBoard>(board).game.moves.length < 2;
       i++
     ) {
       await tester.runAsync(
@@ -203,7 +203,9 @@ void main() {
     }
     final next = tester.widget<GameBoard>(board).game;
     expect(next.scores2, [0, 10]);
-    expect(next.active, 0);
+    expect(next.active, 1);
+    expect(next.bonusTurn, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('demo replay preserves moves and saves to its own account', (
@@ -223,6 +225,7 @@ void main() {
     expect(find.text('Сложность бота 1'), findsOneWidget);
     expect(find.text('Сложность бота 2'), findsOneWidget);
     await tester.ensureVisible(find.text('Начать игру'));
+    await tester.pump();
     await tester.tap(find.text('Начать игру'));
     await tester.pumpAndSettle();
 

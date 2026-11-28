@@ -49,35 +49,104 @@ void main() {
   });
 
   testWidgets(
-    'bot captures a territory in the background and returns the turn',
+    'bot captures twice and hands over after its one timed bonus move',
     (tester) async {
-      final game = Game(4, ['Игрок', 'Бот'], active: 1);
-      game.colors[6] = game.colors[7] = 2;
+      final game = Game(8, ['Игрок', 'Бот'], turnSeconds: 5)
+        ..tap(0)
+        ..pass(automatic: false);
+      for (final point in [10, 11, 60, 61]) {
+        game.colors[point] = 2;
+      }
       await tester.pumpWidget(
         MaterialApp(
           home: MatchPage.local(game, mode: 'Бот', bot: 2, record: null),
         ),
       );
       final board = find.byType(GameBoard);
-      expect(find.text('Бот думает…'), findsOneWidget);
-      await tester.pump(const Duration(milliseconds: 360));
-      // The isolate runs on real time, while the widget timer uses fake time.
-      for (
-        var i = 0;
-        i < 50 && tester.widget<GameBoard>(board).game.active == 1;
-        i++
-      ) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-        await tester.pump();
+      Game position() => tester.widget<GameBoard>(board).game;
+      Future<void> waitForMove(int count) async {
+        await tester.pump(const Duration(milliseconds: 360));
+        // The isolate runs on real time, while the widget timer uses fake time.
+        for (var i = 0; i < 150 && position().moves.length < count; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
       }
-      final next = tester.widget<GameBoard>(board).game;
+
+      expect(find.text('Бот думает…'), findsOneWidget);
+      await waitForMove(2);
+      final bonus = position();
+      expect(bonus.active, 1);
+      expect(bonus.bonusTurn, isTrue);
+      expect(bonus.moves.first, game.moves.single);
+      expect(bonus.moves.last['wall'], bonus.territories.single.wall);
+      expect(bonus.secondsRemaining(DateTime.now()), 5);
+      expect(find.text('Дополнительный ход'), findsOneWidget);
+
+      await waitForMove(3);
+      final next = position();
       expect(next.active, 0);
-      expect(next.moves, hasLength(1));
-      expect(next.territories.single.player, 1);
+      expect(next.bonusTurn, isFalse);
+      expect(next.moves, hasLength(3));
+      expect(next.moves.last['action'], 'Захват');
+      expect(next.scores2[1], greaterThan(bonus.scores2[1]));
+      expect(next.secondsRemaining(DateTime.now()), 5);
     },
   );
+
+  testWidgets('a late bot result cannot change an expired turn', (
+    tester,
+  ) async {
+    final game = Game(4, ['Игрок', 'Бот'], active: 1, turnSeconds: 5);
+    game.colors[6] = game.colors[7] = 2;
+    game.bonusTurn = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MatchPage.local(game, mode: 'Бот', bot: 2, record: null),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 360));
+    game.turnDeadline = DateTime.now().millisecondsSinceEpoch - 1;
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+    await tester.pump(const Duration(milliseconds: 1200));
+
+    final next = tester.widget<GameBoard>(find.byType(GameBoard)).game;
+    expect(next.active, 0);
+    expect(next.bonusTurn, isFalse);
+    expect(next.moves.single['action'], 'Пропуск по времени');
+    expect(next.territories, isEmpty);
+    expect(next.colors.where((color) => color == 2), hasLength(2));
+  });
+
+  testWidgets('demo starts by itself and displays bot walls', (tester) async {
+    final game = Game(4, ['Бот 1', 'Бот 2']);
+    game.colors[6] = game.colors[7] = 1;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MatchPage.local(
+          game,
+          mode: 'Демонстрация',
+          demoLevels: const [0, 2],
+          demoDelay: 400,
+          record: null,
+        ),
+      ),
+    );
+    final board = find.byType(GameBoard);
+    final first = tester.widget<GameBoard>(board).game;
+    expect(first.moves.single['wall'], first.territories.single.wall);
+    await tester.pump(const Duration(milliseconds: 400));
+    final next = tester.widget<GameBoard>(board).game;
+    expect(next.moves, hasLength(2));
+    expect(next.moves.last['player'], 0);
+    expect(next.active, 1);
+    expect(next.territories, isNotEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }
 
 class _PollingClient extends DotWarClient {

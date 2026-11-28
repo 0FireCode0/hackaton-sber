@@ -2,7 +2,16 @@ import 'dart:math';
 
 import 'package:dotwar_geometry/dotwar_geometry.dart';
 
+part 'bot_search.dart';
+part 'hybrid_bot.dart';
+
 typedef _ValidatedWall = ({List<int> wall, List<int> captured});
+typedef _BotCapture = ({
+  _ValidatedWall capture,
+  int area2,
+  int swing,
+  int taken,
+});
 
 class GameRule implements Exception {
   const GameRule(this.message);
@@ -33,6 +42,7 @@ class Game {
   static const defaultTurnSeconds = 30;
   static const minTurnSeconds = 5;
   static const maxTurnSeconds = 120;
+  static const defaultBotThinkTime = Duration(milliseconds: 2400);
 
   factory Game(
     int size,
@@ -436,13 +446,24 @@ class Game {
   }
 
   int _enclosedPoints(List<int> wall, int color, {bool claim = false}) {
+    var left = size, top = size, right = 0, bottom = 0;
+    for (final point in wall) {
+      final column = x(point), row = y(point);
+      left = min(left, column);
+      right = max(right, column);
+      top = min(top, row);
+      bottom = max(bottom, row);
+    }
     var taken = 0;
-    for (var id = 0; id < colors.length; id++) {
-      if (colors[id] != 0 &&
-          colors[id] != color &&
-          strictlyInside(x(id) * 4, y(id) * 4, wall)) {
-        if (claim) colors[id] = color;
-        taken++;
+    for (var row = top + 1; row < bottom; row++) {
+      for (var column = left + 1; column < right; column++) {
+        final id = row * stride + column;
+        if (colors[id] != 0 &&
+            colors[id] != color &&
+            strictlyInside(column * 4, row * 4, wall)) {
+          if (claim) colors[id] = color;
+          taken++;
+        }
       }
     }
     return taken;
@@ -450,17 +471,27 @@ class Game {
 
   int _area2(List<int> wall) {
     var area2 = 0;
+    var left = size, top = size, right = 0, bottom = 0;
     for (var i = 0; i < wall.length; i++) {
       final a = wall[i], b = wall[(i + 1) % wall.length];
-      area2 += x(a) * y(b) - x(b) * y(a);
+      final column = x(a), row = y(a);
+      area2 += column * y(b) - x(b) * row;
+      left = min(left, column);
+      right = max(right, column);
+      top = min(top, row);
+      bottom = max(bottom, row);
     }
     area2 = area2.abs();
     for (final cell in treasures) {
-      final left = 4 * (cell % size), midY = 4 * (cell ~/ size) + 2;
+      final column = cell % size, row = cell ~/ size;
+      if (column < left || column >= right || row < top || row >= bottom) {
+        continue;
+      }
+      final cellLeft = 4 * column, midY = 4 * row + 2;
       // These samples straddle either diagonal. A legal wall covers zero,
       // one or both: add 0, 1.5 or 4 to the geometric area respectively.
-      final a = strictlyInside(left + 1, midY, wall);
-      final b = strictlyInside(left + 3, midY, wall);
+      final a = strictlyInside(cellLeft + 1, midY, wall);
+      final b = strictlyInside(cellLeft + 3, midY, wall);
       if (a || b) area2 += a && b ? 8 : 3;
     }
     return area2;
@@ -506,10 +537,22 @@ class Game {
   }
 
   void complete({required bool extra, DateTime? now}) {
+    _completeTurn(
+      extra: extra,
+      hasAvailable: Iterable<int>.generate(colors.length).any(available),
+      now: now,
+    );
+  }
+
+  void _completeTurn({
+    required bool extra,
+    required bool hasAvailable,
+    DateTime? now,
+  }) {
     path.clear();
     placed = null;
     bonusTurn = extra;
-    if (!Iterable<int>.generate(colors.length).any(available)) {
+    if (!hasAvailable) {
       finished = true;
       bonusTurn = false;
       finishReason = 'Нет свободных пересечений';
@@ -541,31 +584,87 @@ class Game {
 
   // Removing the new point reduces cycle search to paths between pairs of
   // its neighbors. BFS finds long, sparse contours without a depth limit.
-  ({_ValidatedWall capture, int gain, int taken})? _findNewCycle(
+  _BotCapture? _findNewCycle(
     int start, {
-    bool scoreTaken = false,
+    _BotPosition? position,
+    int? player,
+    _ContourSearch search = _ContourSearch.shortest,
+    _BotCapture? best,
+    void Function(List<int>)? visitWall,
   }) {
+    final owner = player ?? active;
+    final color = owner + 1;
     final links = <int, List<int>>{};
-    List<int> edges(int id) => links.putIfAbsent(
-      id,
-      () => neighbors(id)
-          .where((next) => colors[next] == turnColor && edgeFree(id, next))
-          .toList(),
-    );
+    List<int> edges(int id) =>
+        position?.links(id, color) ??
+        links.putIfAbsent(
+          id,
+          () => neighbors(id)
+              .where((next) => colors[next] == color && edgeFree(id, next))
+              .toList(),
+        );
     final around = edges(start);
     if (around.length < 2) return null;
-    final oldWalls = territories.map((t) => t.wall).toList();
-    ({_ValidatedWall capture, int gain, int taken})? best;
+    final oldWalls = position?.walls ?? territories.map((t) => t.wall).toList();
+    void consider(List<int> wall, {bool simple = false}) {
+      if (visitWall != null) {
+        visitWall(wall);
+        return;
+      }
+      final result = simple && oldWalls.isEmpty
+          ? (error: null, captured: const <int>[])
+          : validateBoundary(size, colors, oldWalls, wall);
+      if (result.error != null) return;
+      final area2 = _area2(wall);
+      var swing = area2;
+      for (final index in result.captured) {
+        final territory = territories[index];
+        if (territory.player == owner) {
+          swing -= territory.area2;
+        } else if (position != null) {
+          swing += territory.area2;
+        }
+      }
+      if (swing <= 0 || swing < (best?.swing ?? 0)) return;
+      final taken = position == null ? 0 : _enclosedPoints(wall, color);
+      final previous = best;
+      if (previous == null ||
+          swing > previous.swing ||
+          (swing == previous.swing && taken > previous.taken)) {
+        best = (
+          capture: (wall: wall, captured: result.captured),
+          area2: area2,
+          swing: swing,
+          taken: taken,
+        );
+      }
+    }
+
+    if (search == _ContourSearch.local) {
+      for (final wall in position!.localWalls(start, color)) {
+        consider(wall, simple: true);
+      }
+      return best;
+    }
+    if (search == _ContourSearch.perimeter) {
+      for (final wall in position!.perimeterWalls(start, color)) {
+        consider(wall, simple: true);
+      }
+      return best;
+    }
     final parents = List<int>.filled(colors.length, -1);
     final queue = <int>[];
     bool diagonal(int a, int b) => x(a) != x(b) && y(a) != y(b);
+    final clock = position?.budget;
     for (final diagonalAllowed in [false, true]) {
       final eligible = diagonalAllowed
           ? around
           : around.where((point) => !diagonal(start, point)).toList();
       for (var i = 0; i + 1 < eligible.length; i++) {
         final first = eligible[i];
-        for (final last in eligible.skip(i + 1)) {
+        for (var j = i + 1; j < eligible.length; j++) {
+          if (clock?.exhausted == true) return best;
+          final last = eligible[j];
           parents.fillRange(0, parents.length, -1);
           parents[first] = first;
           queue
@@ -597,148 +696,75 @@ class Game {
           // diagonal search has already been checked in the first pass.
           if (diagonalAllowed && !hasDiagonal) continue;
           wall.add(start);
-          final result = validateBoundary(size, colors, oldWalls, wall);
-          if (result.error != null) continue;
-          final gain = _captureGain(_area2(wall), result.captured);
-          if (gain <= 0 || gain < (best?.gain ?? 0)) continue;
-          final taken = scoreTaken ? _enclosedPoints(wall, turnColor) : 0;
-          if (best == null ||
-              gain > best.gain ||
-              (gain == best.gain && taken > best.taken)) {
-            best = (
-              capture: (wall: wall, captured: result.captured),
-              gain: gain,
-              taken: taken,
-            );
-          }
+          consider(wall);
         }
       }
     }
     return best;
   }
 
-  _ValidatedWall? _findBotCycle(
-    int start,
-    int limit,
-    bool Function(int, int) canUseEdge, {
-    int budget = 500,
-  }) {
-    final wall = [start];
-    final used = {start};
-    final old = territories.map((t) => t.wall).toList();
-    bool crossesWall(int a, int b) => Iterable<int>.generate(
-      wall.length - 1,
-    ).any((i) => crosses(a, b, wall[i], wall[i + 1]));
-    _ValidatedWall? search(int at) {
-      if (--budget < 0) return null;
-      if (wall.length >= 3 &&
-          adjacent(at, start) &&
-          canUseEdge(at, start) &&
-          !crossesWall(at, start)) {
-        final result = validateBoundary(size, colors, old, wall);
-        if (result.error == null) {
-          return (wall: List.of(wall), captured: result.captured);
-        }
-      }
-      if (wall.length >= limit) return null;
-      for (final next in neighbors(at)) {
-        if (colors[next] != turnColor ||
-            used.contains(next) ||
-            !canUseEdge(at, next))
-          continue;
-        if (crossesWall(at, next)) continue;
-        wall.add(next);
-        used.add(next);
-        final result = search(next);
-        if (result != null) return result;
-        used.remove(next);
-        wall.removeLast();
-      }
-      return null;
-    }
-
-    return search(start);
-  }
-
   void playBot(
     int level,
     Random random, {
     required int player,
-    bool grantBonus = false,
+    bool grantBonus = true,
+    Duration thinkTime = defaultBotThinkTime,
   }) {
     checkTurn();
     if (active != player || placed != null || path.isNotEmpty) {
       throw const GameRule('Сейчас не ход бота');
     }
+    if (expireTurn(DateTime.now())) return;
+    final limit = switch (level) {
+      0 => const Duration(milliseconds: 15),
+      1 => const Duration(milliseconds: 60),
+      _ => thinkTime,
+    };
+    final clock = _BotBudget(
+      turnDeadline,
+      limit < thinkTime ? limit : thinkTime,
+    );
+    if (level >= 2) {
+      final move = _HybridSearch(this, clock, grantBonus).choose();
+      if (expireTurn(DateTime.now())) return;
+      if (move == null) {
+        complete(extra: false);
+        return;
+      }
+      if (move.point == null && move.capture == null) {
+        pass(automatic: false, grantBonus: false);
+        return;
+      }
+      if (move.point case final int point) tap(point);
+      if (move.capture case final capture?) {
+        this.capture(capture.capture.wall, grantBonus: grantBonus);
+      } else {
+        pass(automatic: false, grantBonus: false);
+      }
+      return;
+    }
     final choices = Iterable<int>.generate(
       colors.length,
     ).where(available).toList()..shuffle(random);
     if (choices.isEmpty) {
-      complete(extra: false);
+      if (!expireTurn(DateTime.now())) complete(extra: false);
       return;
     }
-    final edgeAvailability = <int, bool>{};
-    bool canUseEdge(int a, int b) {
-      if (territories.isEmpty) return true;
-      final key = min<int>(a, b) * colors.length + max<int>(a, b);
-      return edgeAvailability.putIfAbsent(key, () => edgeFree(a, b));
+    final move = clock.exhausted
+        ? (point: choices.first, capture: null)
+        : _BotSearch(
+            this,
+            choices,
+            clock,
+          ).choose(level: level, random: random, grantBonus: grantBonus);
+    if (expireTurn(DateTime.now())) return;
+    if (move.point case final int point) tap(point);
+    final capture = move.capture?.capture;
+    if (capture == null) {
+      pass(automatic: false, grantBonus: false);
+    } else {
+      _commitCapture(capture, grantBonus: grantBonus);
     }
-
-    if (level > 0) {
-      double value(int p) =>
-          neighbors(p).fold(
-            0.0,
-            (v, q) =>
-                v + (colors[q] == turnColor ? 4 : (colors[q] != 0 ? 1.4 : 0.0)),
-          ) -
-          ((x(p) - size / 2).abs() + (y(p) - size / 2).abs()) * .18;
-      final values = {for (final p in choices) p: value(p)};
-      choices.sort((a, b) => values[b]!.compareTo(values[a]!));
-      // Medium stops at the first short contour; hard ranks the best legal
-      // contour found for each of its candidate placements.
-      _ValidatedWall? bestWall;
-      int? bestPoint;
-      var bestGain = 0;
-      var bestTaken = 0;
-      for (final p in choices.take(level == 1 ? 4 : 12)) {
-        colors[p] = turnColor;
-        try {
-          if (level == 1) {
-            final wall = _findBotCycle(p, 5, canUseEdge);
-            if (wall == null) continue;
-            bestPoint = p;
-            bestWall = wall;
-            break;
-          }
-          final candidate = _findNewCycle(p, scoreTaken: true);
-          if (candidate != null &&
-              (candidate.gain > bestGain ||
-                  (candidate.gain == bestGain &&
-                      candidate.taken > bestTaken))) {
-            bestPoint = p;
-            bestWall = candidate.capture;
-            bestGain = candidate.gain;
-            bestTaken = candidate.taken;
-          }
-        } finally {
-          colors[p] = 0;
-        }
-      }
-      if (bestWall != null) {
-        tap(bestPoint!);
-        _commitCapture(bestWall, grantBonus: grantBonus);
-        return;
-      }
-    }
-    tap(choices.first);
-    if (level == 0 && random.nextInt(3) == 0) {
-      final wall = _findBotCycle(choices.first, 4, canUseEdge, budget: 50);
-      if (wall != null) {
-        _commitCapture(wall, grantBonus: grantBonus);
-        return;
-      }
-    }
-    pass(automatic: false, grantBonus: false);
   }
 }
 

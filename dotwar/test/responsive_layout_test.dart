@@ -110,6 +110,8 @@ void main() {
     final players = find.text('Игроки');
     expect(tester.getTopLeft(rules).dx, tester.getTopLeft(players).dx);
     expect(tester.getCenter(rules).dy, lessThan(tester.getCenter(players).dy));
+    await tester.ensureVisible(find.text('Начать игру'));
+    await tester.pump();
     await tester.tap(find.text('Начать игру'));
     await tester.pumpAndSettle();
 

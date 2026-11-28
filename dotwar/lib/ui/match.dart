@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:isolate';
 import 'dart:math';
 
 import 'package:dotwar_core/client.dart';
@@ -13,11 +12,10 @@ import 'desktop.dart';
 import 'replay.dart';
 import 'turn_settings.dart';
 
-Future<Game> _calculateBotMove(Game game, int level, int seed) async {
-  final snapshot = Game.fromJson(game.toJson());
-  Game play() => snapshot..playBot(level, Random(seed), player: 1);
-  return kIsWeb ? play() : Isolate.run(play);
-}
+typedef _BotJob = ({Json game, int level, int seed});
+
+Game _calculateBotMove(_BotJob job) =>
+    Game.fromJson(job.game)..playBot(job.level, Random(job.seed), player: 1);
 
 class MatchPage extends StatefulWidget {
   const MatchPage.local(
@@ -26,6 +24,7 @@ class MatchPage extends StatefulWidget {
     required this.mode,
     this.bot,
     this.demoLevels,
+    this.demoDelay = DemoSpeedField.defaultDelay,
     required this.record,
   }) : room = null,
        remote = null;
@@ -37,10 +36,12 @@ class MatchPage extends StatefulWidget {
     this.record,
   }) : initialGame = null,
        bot = null,
-       demoLevels = null;
+       demoLevels = null,
+       demoDelay = DemoSpeedField.defaultDelay;
   final Game? initialGame;
   final int? bot;
   final List<int>? demoLevels;
+  final int demoDelay;
   final Json? room;
   final DotWarClient? remote;
   final String mode;
@@ -60,7 +61,8 @@ class _MatchPageState extends State<MatchPage> {
   late int? _botLevel = widget.bot;
   late final _demoLevels = List<int>.of(widget.demoLevels!);
   final _demoFrames = <Game>[];
-  int _demoIndex = 0, _demoDelay = 1000;
+  int _demoIndex = 0;
+  late int _demoDelay = widget.demoDelay;
   bool _demoAuto = false;
   String? _networkError;
   final _random = Random();
@@ -94,6 +96,8 @@ class _MatchPageState extends State<MatchPage> {
     if (_demo) {
       _demoFrames.add(_demoSnapshot());
       _advanceDemo();
+      _demoAuto = _canAdvanceDemo;
+      _scheduleDemo();
     }
     if (_online) {
       _poll = Timer.periodic(
@@ -145,10 +149,10 @@ class _MatchPageState extends State<MatchPage> {
     }
   }
 
-  bool _tickClock() {
+  bool _tickClock([DateTime? at]) {
     final game = _game;
     if (game == null) return false;
-    final now = _clockNow;
+    final now = at ?? _clockNow;
     final expired = !_online && game.expireTurn(now);
     final seconds = game.secondsRemaining(now);
     if (expired || _secondsLeft != seconds) {
@@ -286,25 +290,66 @@ class _MatchPageState extends State<MatchPage> {
         identical(_game, game) &&
         game.moves.length == turn &&
         game.endRequestedBy == null;
-    _botTimer = timer = Timer(const Duration(milliseconds: 360), () async {
+    int? remaining() {
+      final deadline = game.turnDeadline;
+      return deadline == null
+          ? null
+          : deadline - _clockNow.millisecondsSinceEpoch;
+    }
+
+    final beforeStart = remaining();
+    final delay = beforeStart == null
+        ? 360
+        : min(360, max(0, beforeStart - 350));
+    _botTimer = timer = Timer(Duration(milliseconds: delay), () async {
       if (!stillBotTurn() || _tickClock()) return;
+      final seed = _random.nextInt(1 << 30);
+      final left = remaining();
+      final workerWait = Game.defaultBotThinkTime.inMilliseconds + 300;
+      final timeout = left == null
+          ? workerWait
+          : min(workerWait, max(1, left - 60));
+      // A move only needs the current position. Keep the replay on this isolate.
+      final position = game.toJson()..['moves'] = const [];
+      Game next;
       try {
-        final next = await _calculateBotMove(
-          game,
-          level,
-          _random.nextInt(1 << 30),
-        );
+        next = await compute(_calculateBotMove, (
+          game: position,
+          level: level,
+          seed: seed,
+        ), debugLabel: 'DotWar bot').timeout(Duration(milliseconds: timeout));
+      } catch (error) {
         if (!stillBotTurn() || _tickClock()) return;
-        next.restartClock(_clockNow);
-        setState(() {
-          _game = next;
-          _secondsLeft = next.secondsRemaining(_clockNow);
-        });
-        _saveFinished();
-        _scheduleBot();
-      } catch (e) {
-        if (mounted && stillBotTurn()) toast(context, e);
+        debugPrint('DotWar bot: $error');
+        try {
+          next = Game.fromJson(position)
+            ..playBot(
+              min(level, 1),
+              Random(seed),
+              player: 1,
+              thinkTime: const Duration(milliseconds: 25),
+            );
+        } catch (fallbackError) {
+          debugPrint('DotWar bot fallback: $fallbackError');
+          next = Game.fromJson(position)
+            ..playBot(
+              min(level, 1),
+              Random(seed),
+              player: 1,
+              thinkTime: Duration.zero,
+            );
+        }
       }
+      final now = _clockNow;
+      if (!stillBotTurn() || _tickClock(now)) return;
+      next.moves.insertAll(0, game.moves);
+      next.restartClock(now);
+      setState(() {
+        _game = next;
+        _secondsLeft = next.secondsRemaining(now);
+      });
+      _saveFinished();
+      _scheduleBot();
     });
   }
 
@@ -349,7 +394,7 @@ class _MatchPageState extends State<MatchPage> {
         _demoLevels[game.active],
         _random,
         player: game.active,
-        grantBonus: true,
+        thinkTime: const Duration(milliseconds: 45),
       );
       _demoFrames.add(_demoSnapshot());
     }
@@ -367,6 +412,19 @@ class _MatchPageState extends State<MatchPage> {
     });
     _scheduleDemo();
     _saveFinished();
+  }
+
+  void _seekDemo(int index) {
+    setState(() {
+      _demoAuto = false;
+      _demoIndex = index;
+    });
+    _scheduleDemo();
+  }
+
+  void _toggleDemoPlayback() {
+    setState(() => _demoAuto = !_demoAuto);
+    _scheduleDemo();
   }
 
   void _scheduleDemo() {
@@ -402,26 +460,9 @@ class _MatchPageState extends State<MatchPage> {
                 ),
                 const SizedBox(height: 12),
               ],
-              DropdownButtonFormField<int>(
-                isExpanded: true,
-                initialValue: _demoDelay,
-                decoration: const InputDecoration(labelText: 'Скорость показа'),
-                items: const [
-                  DropdownMenuItem(
-                    value: 2000,
-                    child: Text('Медленно · 2 сек.'),
-                  ),
-                  DropdownMenuItem(value: 1000, child: Text('Обычно · 1 сек.')),
-                  DropdownMenuItem(
-                    value: 400,
-                    child: Text('Быстро · 0,4 сек.'),
-                  ),
-                  DropdownMenuItem(
-                    value: 150,
-                    child: Text('Очень быстро · 0,15 сек.'),
-                  ),
-                ],
-                onChanged: (delay) => update(() => _demoDelay = delay!),
+              DemoSpeedField(
+                _demoDelay,
+                (delay) => update(() => _demoDelay = delay),
               ),
             ],
           ),
@@ -491,9 +532,19 @@ class _MatchPageState extends State<MatchPage> {
   Widget build(BuildContext context) {
     final game = _demo ? _demoFrames[_demoIndex] : _game;
     final p = Palette.of(context);
+    const header = SizedBox.expand(
+      child: DecoratedBox(
+        decoration: BoxDecoration(gradient: modeHeaderGradient),
+      ),
+    );
     if (game == null) {
       return Scaffold(
-        appBar: AppBar(title: const Text('Ожидание соперника')),
+        appBar: AppBar(
+          title: const Text('Ожидание соперника'),
+          backgroundColor: modeHeaderGradient.colors.first,
+          foregroundColor: modeHeaderForeground,
+          flexibleSpace: header,
+        ),
         body: PageBody(
           children: [
             const Spacer(),
@@ -542,36 +593,61 @@ class _MatchPageState extends State<MatchPage> {
     final board = GameBoard(
       game,
       preview: preview,
+      highlightLastMove: true,
       onTap: canPlay ? (vertex) => _action('tap', vertex) : null,
     );
 
-    Widget scoresPanel(bool desktop) {
-      Widget score(int i) => Panel(
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
-        child: Row(
-          children: [
-            Icon(Icons.circle, color: p.player(i), size: 10),
-            const SizedBox(width: 7),
-            Expanded(
-              child: Text(
-                game.players[i],
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
+    Widget scoresPanel(bool desktop, {bool compact = false}) {
+      Widget score(int i) {
+        final color = p.player(i);
+        final active = !game.finished && game.active == i;
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            color: active ? color.withValues(alpha: .085) : p.bg,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: active ? color.withValues(alpha: .46) : p.line,
             ),
-            const SizedBox(width: 4),
-            Text(
-              '${formatArea(scores[i])} кл²',
-              style: const TextStyle(fontWeight: FontWeight.w800),
+          ),
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: desktop ? 12 : 8,
+              vertical: desktop && !compact ? 11 : 7,
             ),
-          ],
-        ),
-      );
+            child: Row(
+              children: [
+                Icon(Icons.circle, color: color, size: desktop ? 13 : 9),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    game.players[i],
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  formatArea(scores[i]),
+                  style: TextStyle(
+                    color: color,
+                    fontSize: desktop ? 21 : 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(width: 3),
+                muted(context, 'кл²', size: 11),
+              ],
+            ),
+          ),
+        );
+      }
+
+      final turnColor = game.finished ? p.ink : p.player(game.active);
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (desktop)
+          if (desktop || game.players.length > 2)
             for (var i = 0; i < game.players.length; i++)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
@@ -586,31 +662,61 @@ class _MatchPageState extends State<MatchPage> {
                 ],
               ],
             ),
-          const SizedBox(height: 8),
+          SizedBox(height: desktop ? 6 : 5),
+          if (desktop && !compact)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: muted(context, 'Оценка позиции', size: 12),
+            ),
+          if (desktop && !compact) const SizedBox(height: 5),
           EvaluationBar(game.evaluation),
-          const SizedBox(height: 8),
+          SizedBox(height: desktop ? 13 : 6),
           Wrap(
             alignment: WrapAlignment.center,
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 10,
             children: [
-              Text(
-                turnLabel,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: 17,
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: turnColor.withValues(alpha: .09),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 4,
+                  ),
+                  child: Text(
+                    turnLabel,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: turnColor,
+                      fontWeight: FontWeight.w800,
+                      fontSize: desktop ? 16 : 14,
+                    ),
+                  ),
                 ),
               ),
               if (_secondsLeft case final int seconds)
                 Tooltip(
                   message: 'Осталось времени на ход',
-                  child: Text(
-                    '$seconds сек.',
-                    style: TextStyle(
-                      color: seconds <= 5 ? p.red : p.muted,
-                      fontWeight: FontWeight.w800,
-                    ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.timer_outlined,
+                        size: 16,
+                        color: seconds <= 5 ? p.red : p.muted,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        '$seconds сек.',
+                        style: TextStyle(
+                          color: seconds <= 5 ? p.red : p.muted,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
             ],
@@ -622,7 +728,7 @@ class _MatchPageState extends State<MatchPage> {
               center: true,
               size: 12,
             ),
-          if (game.bonusTurn && !game.finished && !_botTurn)
+          if (game.bonusTurn && !game.finished)
             Text(
               'Дополнительный ход',
               style: TextStyle(color: p.red, fontWeight: FontWeight.w700),
@@ -720,15 +826,35 @@ class _MatchPageState extends State<MatchPage> {
       ],
     );
 
-    Widget demoControls() => Column(
+    final canToggleDemo = _demo && !_busy && _canAdvanceDemo;
+    final playbackLabel = _demoAuto ? 'Пауза' : 'Автопоказ';
+    final playbackIcon = _demoAuto
+        ? Icons.pause_rounded
+        : Icons.play_arrow_rounded;
+    final finishDemo = _demo && !_busy && !_game!.finished ? _finishDemo : null;
+
+    Widget demoControls({bool desktop = false}) => Column(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        muted(
-          context,
+        Text(
           'Ход $_demoIndex из ${_demoFrames.length - 1}',
-          center: true,
-          size: 13,
+          textAlign: TextAlign.center,
+          style: TextStyle(color: p.muted, fontWeight: FontWeight.w600),
         ),
+        if (desktop && _demoFrames.length > 1)
+          Semantics(
+            label: 'Лента ходов',
+            child: Slider(
+              min: 0,
+              max: (_demoFrames.length - 1).toDouble(),
+              value: _demoIndex.toDouble(),
+              divisions: _demoFrames.length - 1,
+              label: 'Ход $_demoIndex',
+              semanticFormatterCallback: (value) => 'Ход ${value.round()}',
+              onChanged: _busy ? null : (value) => _seekDemo(value.round()),
+            ),
+          ),
         const SizedBox(height: 6),
         Row(
           children: [
@@ -740,7 +866,17 @@ class _MatchPageState extends State<MatchPage> {
                 height: 44,
               ),
             ),
-            const SizedBox(width: 8),
+            if (desktop)
+              const SizedBox(width: 8)
+            else ...[
+              const SizedBox(width: 5),
+              IconButton.filledTonal(
+                tooltip: playbackLabel,
+                onPressed: canToggleDemo ? _toggleDemoPlayback : null,
+                icon: Icon(playbackIcon),
+              ),
+              const SizedBox(width: 5),
+            ],
             Expanded(
               child: ActionButton(
                 'Ход вперёд',
@@ -750,6 +886,42 @@ class _MatchPageState extends State<MatchPage> {
             ),
           ],
         ),
+        if (desktop && !game.finished) ...[
+          const SizedBox(height: 8),
+          Tooltip(
+            message: playbackLabel,
+            child: ActionButton(
+              playbackLabel,
+              canToggleDemo ? _toggleDemoPlayback : null,
+              icon: playbackIcon,
+              secondary: true,
+              height: 44,
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Divider(height: 1),
+          Wrap(
+            alignment: WrapAlignment.center,
+            children: [
+              Tooltip(
+                message: 'Настройки демо',
+                child: TextButton.icon(
+                  onPressed: _busy ? null : _demoSettings,
+                  icon: const Icon(Icons.tune_rounded, size: 18),
+                  label: const Text('Настройки'),
+                ),
+              ),
+              Tooltip(
+                message: 'Завершить демо',
+                child: TextButton.icon(
+                  onPressed: finishDemo,
+                  icon: const Icon(Icons.flag_outlined, size: 18),
+                  label: const Text('Завершить'),
+                ),
+              ),
+            ],
+          ),
+        ],
         if (game.finished)
           TextButton(
             onPressed: () => Navigator.of(
@@ -766,13 +938,25 @@ class _MatchPageState extends State<MatchPage> {
         children: [
           Row(
             children: [
+              Icon(Icons.grid_on_rounded, color: p.red, size: 19),
+              const SizedBox(width: 9),
               const Expanded(
                 child: Text(
                   'Игровое поле',
                   style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18),
                 ),
               ),
-              muted(context, '${game.size} × ${game.size}'),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: p.tile,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: muted(context, '${game.size} × ${game.size}', size: 13),
+              ),
             ],
           ),
           const SizedBox(height: 14),
@@ -782,17 +966,27 @@ class _MatchPageState extends State<MatchPage> {
     );
 
     Widget matchPanels({required bool portrait}) {
+      final compact = MediaQuery.sizeOf(context).height < 720;
+      final padding = EdgeInsets.all(compact ? 16 : 20);
       final scores = DesktopCard(
         label: 'Счёт партии',
         icon: Icons.scoreboard_outlined,
-        child: scoresPanel(true),
+        padding: padding,
+        child: scoresPanel(true, compact: compact),
       );
       final actions = DesktopCard(
-        label: game.finished ? 'Результат' : 'Действия',
+        label: game.finished
+            ? 'Результат'
+            : _demo
+            ? 'Управление демо'
+            : 'Действия',
         icon: game.finished
             ? Icons.emoji_events_outlined
+            : _demo
+            ? Icons.slideshow_rounded
             : Icons.touch_app_outlined,
-        child: _demo ? demoControls() : controls(desktop: true),
+        padding: padding,
+        child: _demo ? demoControls(desktop: true) : controls(desktop: true),
       );
       return portrait
           ? Row(
@@ -808,33 +1002,33 @@ class _MatchPageState extends State<MatchPage> {
 
     final page = Scaffold(
       appBar: AppBar(
-        title: Text(widget.mode),
-        toolbarHeight: 48,
+        title: Text(
+          widget.mode,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+        backgroundColor: modeHeaderGradient.colors.first,
+        foregroundColor: modeHeaderForeground,
+        flexibleSpace: header,
+        toolbarHeight: 52,
         leading: _demo && Navigator.canPop(context)
             ? BackButton(onPressed: () => _finishDemo(leave: true))
             : null,
         actions: [
           if (_demo) ...[
-            IconButton(
-              tooltip: _demoAuto ? 'Пауза' : 'Автопоказ',
-              onPressed: _busy || !_canAdvanceDemo
-                  ? null
-                  : () {
-                      setState(() => _demoAuto = !_demoAuto);
-                      _scheduleDemo();
-                    },
-              icon: Icon(_demoAuto ? Icons.pause : Icons.play_arrow),
-            ),
-            IconButton(
-              tooltip: 'Настройки демо',
-              onPressed: _busy ? null : _demoSettings,
-              icon: const Icon(Icons.tune),
-            ),
-            IconButton(
-              tooltip: 'Завершить демо',
-              onPressed: _busy || _game!.finished ? null : _finishDemo,
-              icon: const Icon(Icons.flag_outlined),
-            ),
+            if (!isDesktopLayout(context)) ...[
+              IconButton(
+                tooltip: 'Настройки демо',
+                onPressed: _busy ? null : _demoSettings,
+                icon: const Icon(Icons.tune_rounded),
+              ),
+              IconButton(
+                tooltip: 'Завершить демо',
+                onPressed: finishDemo,
+                icon: const Icon(Icons.flag_outlined),
+              ),
+            ],
           ] else if (!game.finished) ...[
             if (_botLevel != null)
               IconButton(
@@ -898,22 +1092,25 @@ class _MatchPageState extends State<MatchPage> {
                 ),
               );
             }
-            return Padding(
+            final scroll =
+                constraints.maxHeight < 395 ||
+                MediaQuery.textScalerOf(context).scale(1) > 1.35;
+            final centeredBoard = Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Center(child: board),
+            );
+            final mobile = Padding(
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   scoresPanel(false),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Center(child: board),
-                    ),
-                  ),
+                  if (scroll) centeredBoard else Expanded(child: centeredBoard),
                   _demo ? demoControls() : controls(),
                 ],
               ),
             );
+            return scroll ? SingleChildScrollView(child: mobile) : mobile;
           },
         ),
       ),
@@ -930,20 +1127,38 @@ class _MatchPageState extends State<MatchPage> {
 }
 
 class GameBoard extends StatelessWidget {
-  const GameBoard(this.game, {super.key, this.onTap, this.preview});
+  const GameBoard(
+    this.game, {
+    super.key,
+    this.onTap,
+    this.preview,
+    this.highlightLastMove = false,
+  });
   final List<int>? preview;
   final Game game;
   final void Function(int index)? onTap;
+  final bool highlightLastMove;
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
+      final palette = Palette.of(context);
       final interactive = constraints.maxWidth >= 800;
       return AspectRatio(
         aspectRatio: 1,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(20),
           child: DecoratedBox(
-            decoration: BoxDecoration(color: Palette.of(context).tile),
+            decoration: BoxDecoration(
+              border: Border.all(color: palette.line),
+              borderRadius: BorderRadius.circular(20),
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: palette.dark
+                    ? const [Color(0xff302a29), Color(0xff231f20)]
+                    : const [Color(0xfffffbf5), Color(0xfff1e8de)],
+              ),
+            ),
             child: LayoutBuilder(
               builder: (ctx, inner) {
                 final edge = inner.maxWidth;
@@ -973,9 +1188,10 @@ class GameBoard extends StatelessWidget {
                         size: Size.square(edge),
                         painter: _BoardPainter(
                           game,
-                          Palette.of(context),
+                          palette,
                           inset,
                           preview,
+                          highlightLastMove,
                         ),
                       ),
                     ),
@@ -999,11 +1215,18 @@ class GameBoard extends StatelessWidget {
 }
 
 class _BoardPainter extends CustomPainter {
-  _BoardPainter(this.game, this.p, this.inset, this.preview);
+  _BoardPainter(
+    this.game,
+    this.p,
+    this.inset,
+    this.preview,
+    this.highlightLastMove,
+  );
   final List<int>? preview;
   final Game game;
   final Palette p;
   final double inset;
+  final bool highlightLastMove;
   @override
   void paint(Canvas canvas, Size size) {
     final step = (size.width - inset * 2) / game.size;
@@ -1011,12 +1234,16 @@ class _BoardPainter extends CustomPainter {
     Offset at(int id) =>
         Offset(inset + game.x(id) * step, inset + game.y(id) * step);
     final grid = Paint()
-      ..color = p.muted.withValues(alpha: .32)
+      ..color = p.muted.withValues(alpha: .28)
       ..strokeWidth = .8;
+    final gridEdge = Paint()
+      ..color = p.muted.withValues(alpha: .46)
+      ..strokeWidth = 1;
     for (var i = 0; i <= game.size; i++) {
       final t = inset + i * step;
-      canvas.drawLine(Offset(inset, t), Offset(end, t), grid);
-      canvas.drawLine(Offset(t, inset), Offset(t, end), grid);
+      final paint = i == 0 || i == game.size ? gridEdge : grid;
+      canvas.drawLine(Offset(inset, t), Offset(end, t), paint);
+      canvas.drawLine(Offset(t, inset), Offset(t, end), paint);
     }
     Path shape(List<int> wall) {
       final first = at(wall.first);
@@ -1073,14 +1300,23 @@ class _BoardPainter extends CustomPainter {
         placedColors[vertex] = player + 1;
       }
     }
+    final lastVertex = highlightLastMove && game.moves.isNotEmpty
+        ? game.moves.last['vertex']
+        : null;
     for (var id = 0; id < placedColors.length; id++) {
       final color = placedColors[id];
       if (color != 0) {
-        canvas.drawCircle(
-          at(id),
-          min(5.5, step * .19),
-          Paint()..color = p.player(color - 1),
-        );
+        final point = at(id);
+        final ink = p.player(color - 1);
+        final radius = min(5.5, step * .19);
+        if (id == lastVertex) {
+          canvas.drawCircle(
+            point,
+            radius + min(4, step * .16),
+            Paint()..color = ink.withValues(alpha: .25),
+          );
+        }
+        canvas.drawCircle(point, radius, Paint()..color = ink);
       }
     }
     if (preview case final List<int> wall) {
@@ -1132,6 +1368,7 @@ class EvaluationBar extends StatelessWidget {
       child: SizedBox(
         height: 9,
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (var i = 0; i < values.length; i++)
               Expanded(

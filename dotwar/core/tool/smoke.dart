@@ -106,34 +106,47 @@ void exerciseTurnRules() {
     'an 80-edge border closes without a depth limit',
   );
 
-  final bot = Game(4, ['Игрок', 'Бот'], active: 1);
-  bot.colors[6] = bot.colors[7] = 2;
+  final bot = Game(4, ['Игрок', 'Бот'], active: 1, turnSeconds: 5);
+  for (final point in [0, 1, 18, 19]) {
+    bot.colors[point] = 2;
+  }
+  bot.turnDeadline = DateTime.now().millisecondsSinceEpoch + 1000;
   bot.playBot(2, Random(8), player: 1);
   check(
     bot.territories.single.player == 1 &&
-        bot.active == 0 &&
+        bot.active == 1 &&
+        bot.bonusTurn &&
         bot.moves.length == 1 &&
-        bot.colors.where((c) => c == 2).length == 3,
-    'bot gets one placement after a capture and gives back the turn',
+        bot.secondsRemaining(DateTime.now()) == 5 &&
+        bot.colors.where((c) => c == 2).length == 5,
+    'bot earns one placement and a fresh timed turn after a capture',
+  );
+  bot.playBot(2, Random(8), player: 1);
+  check(
+    bot.moves.length == 2 &&
+        bot.moves.last['action'] == 'Захват' &&
+        bot.active == 0 &&
+        !bot.bonusTurn,
+    'a bot capture during the bonus scores and hands over the turn',
   );
   try {
     bot.playBot(2, Random(8), player: 1);
     throw StateError('bot played on human turn');
   } on GameRule {
     check(
-      bot.active == 0 && bot.moves.length == 1,
+      bot.active == 0 && bot.moves.length == 2,
       'out-of-turn bot did not mutate the game',
     );
   }
 
   final demo = Game(4, ['Бот 1', 'Бот 2']);
   demo.colors[6] = demo.colors[7] = 1;
-  demo.playBot(2, Random(8), player: 0, grantBonus: true);
+  demo.playBot(2, Random(8), player: 0);
   check(
     demo.territories.single.player == 0 && demo.bonusTurn && demo.active == 0,
     'a demo bot keeps the turn after its first capture',
   );
-  demo.playBot(2, Random(8), player: demo.active, grantBonus: true);
+  demo.playBot(2, Random(8), player: demo.active);
   check(
     demo.active == 1 && !demo.bonusTurn && demo.moves.length == 2,
     'the second demo bot plays after the bonus turn',
@@ -257,6 +270,32 @@ void exerciseTurnClock() {
 }
 
 void exerciseHardBot() {
+  for (final level in [0, 1, 2]) {
+    final simple = Game(10, ['Бот', 'Игрок']);
+    simple.colors[0] = simple.colors[1] = 1;
+    simple.playBot(level, Random(8), player: 0);
+    check(
+      simple.moves.single['wall'] is List &&
+          simple.territories.single.player == 0,
+      'level $level builds an available wall even outside the center',
+    );
+  }
+
+  final enclosed = Game(8, ['Бот', 'Игрок']);
+  for (var row = 0; row <= 3; row++) {
+    for (var column = 0; column <= 3; column++) {
+      enclosed.colors[row * enclosed.stride + column] =
+          row == 3 || column == 3 || (row == 1 && column == 1) ? 2 : 1;
+    }
+  }
+  enclosed.playBot(2, Random(8), player: 0);
+  check(
+    enclosed.moves.single['vertex'] == null &&
+        enclosed.territories.single.area2 == 8 &&
+        enclosed.colors[enclosed.stride + 1] == 1,
+    'hard bot closes an isolated existing wall without a new point',
+  );
+
   final weighted = Game(4, ['Бот', 'Игрок'], treasures: [0]);
   for (final point in [0, 1, 13, 14, 18]) {
     weighted.colors[point] = 1;
@@ -268,8 +307,8 @@ void exerciseHardBot() {
         weighted.scores2[0] == 4 &&
         move['gained2'] == 4 &&
         weighted.colors.where((color) => color == 1).length == 6 &&
-        weighted.active == 1 &&
-        !weighted.bonusTurn,
+        weighted.active == 0 &&
+        weighted.bonusTurn,
     'hard bot prefers a weighted half-cell to a larger geometric capture',
   );
 
@@ -279,12 +318,36 @@ void exerciseHardBot() {
   }
   capture.colors[8] = 2;
   capture.playBot(2, Random(8), player: 0);
+  capture.playBot(2, Random(8), player: 0);
   check(
-    capture.scores2[0] == 4 &&
+    capture.scores2[0] >= 8 &&
         capture.colors[8] == 1 &&
-        capture.moves.single['taken'] == 1 &&
-        capture.active == 1,
-    'hard bot breaks equal area scores by enemy points actually captured',
+        capture.moves.any((move) => move['taken'] == 1) &&
+        capture.active == 1 &&
+        !capture.bonusTurn,
+    'hard bot takes both walls and the enclosed enemy point across two moves',
+  );
+
+  final defense = Game(6, ['Бот', 'Игрок'], treasures: [0, 6]);
+  for (final point in [1, 9, 15]) {
+    defense.colors[point] = 2;
+  }
+  defense.playBot(2, Random(8), player: 0);
+  check(
+    defense.moves.single['vertex'] == 7 && defense.active == 1,
+    'hard bot blocks the opponent from closing a valuable diamond',
+  );
+
+  final timed = Game(4, ['Игрок', 'Бот'], active: 1, turnSeconds: 5);
+  timed.colors[6] = timed.colors[7] = 2;
+  timed.turnDeadline = DateTime.now().millisecondsSinceEpoch - 1;
+  timed.playBot(2, Random(8), player: 1);
+  check(
+    timed.moves.single['action'] == 'Пропуск по времени' &&
+        timed.active == 0 &&
+        timed.territories.isEmpty &&
+        timed.colors.where((color) => color == 2).length == 2,
+    'an expired bot turn passes without placing a point or capturing',
   );
 }
 

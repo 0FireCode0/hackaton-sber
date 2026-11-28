@@ -60,12 +60,14 @@ class DesktopCard extends StatelessWidget {
     required this.child,
     this.label,
     this.icon,
+    this.action,
     this.padding = const EdgeInsets.all(22),
   });
 
   final Widget child;
   final String? label;
   final IconData? icon;
+  final Widget? action;
   final EdgeInsetsGeometry padding;
 
   @override
@@ -100,6 +102,10 @@ class DesktopCard extends StatelessWidget {
                           ),
                         ),
                       ),
+                      if (action != null) ...[
+                        const SizedBox(width: 8),
+                        action!,
+                      ],
                     ],
                   ),
                   const SizedBox(height: 18),
@@ -214,9 +220,7 @@ class TerritoryBanner extends StatelessWidget {
         ),
       ],
     );
-    const art = ExcludeSemantics(
-      child: CustomPaint(painter: _TerritoryPainter()),
-    );
+    const art = TerritoryArtwork();
     return ClipRRect(
       borderRadius: BorderRadius.circular(23),
       child: DecoratedBox(
@@ -256,6 +260,14 @@ class TerritoryBanner extends StatelessWidget {
       ),
     );
   }
+}
+
+class TerritoryArtwork extends StatelessWidget {
+  const TerritoryArtwork({super.key});
+
+  @override
+  Widget build(BuildContext context) =>
+      const ExcludeSemantics(child: CustomPaint(painter: _TerritoryPainter()));
 }
 
 class _TerritoryPainter extends CustomPainter {
