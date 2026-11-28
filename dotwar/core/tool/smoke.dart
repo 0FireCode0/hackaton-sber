@@ -491,6 +491,7 @@ Future<void> main() async {
       await client.call('/profile/save', {
         'name': 'Игрок ${i + 1}',
         'avatar': '',
+        'bio': 'О себе',
         'allowInvites': true,
       });
     }
@@ -605,9 +606,42 @@ Future<void> main() async {
       {},
       clients[first].token,
     );
+    final winnerProfile = object(persisted['profile']);
+    final recent = object((winnerProfile['recentMatches'] as List).single);
+    final mmrHistory = (winnerProfile['mmrHistory'] as List).map(object);
     check(
-      object(persisted['profile'])['mmr'] == 125,
-      'ratings and sessions persist across restarts',
+      winnerProfile['username'] == 'Игрок ${first + 1}' &&
+          winnerProfile['bio'] == 'О себе' &&
+          winnerProfile['online'] == true &&
+          DateTime.tryParse(winnerProfile['createdAt'] as String) != null &&
+          winnerProfile['mmr'] == 125 &&
+          winnerProfile['place'] == 1 &&
+          winnerProfile['nextRank'] == 'Рыцарь' &&
+          winnerProfile['rankProgress'] == 125 / 201 &&
+          winnerProfile['wins'] == 1 &&
+          winnerProfile['winRate'] == 100 &&
+          winnerProfile['currentStreak'] == 1 &&
+          winnerProfile['bestStreak'] == 1 &&
+          winnerProfile['friendsCount'] == 1 &&
+          winnerProfile['ratedGames'] == 1 &&
+          mmrHistory.map((point) => point['mmr']).join(',') == '100,125' &&
+          mmrHistory.last['at'] == historyEntry['time'] &&
+          recent['opponentId'] == ids[1 - first] &&
+          recent['mmrChange'] == 25 &&
+          recent['result'] == 'win' &&
+          recent['boardSize'] == 4 &&
+          recent['duration'] is int,
+      'profile persists identity, match results, ranking and MMR history',
+    );
+    final loserProfile = object(
+      (await clients[1 - first].call('/profile'))['profile'],
+    );
+    check(
+      loserProfile['losses'] == 1 &&
+          loserProfile['currentStreak'] == 0 &&
+          object((loserProfile['recentMatches'] as List).single)['mmrChange'] ==
+              -25,
+      'profile derives match results for each participant',
     );
     Future<bool> friendOnline() async {
       final response = await restarted.dispatch(
@@ -640,6 +674,76 @@ Future<void> main() async {
             replay.exact;
       }),
       'both participants can open the archived result after server restart',
+    );
+
+    final legacyFile = File('${state.path}.legacy');
+    final legacyData = object(jsonDecode(await state.readAsString()));
+    final legacyAccounts = legacyData['accounts'] as Map;
+    final legacyAccount = legacyAccounts[ids[first]] as Map;
+    legacyAccount.remove('createdAt');
+    final legacyMatch = (legacyAccount['history'] as List).single as Map;
+    for (final key in ['mmrAfter', 'player', 'result', 'opponentId']) {
+      legacyMatch.remove(key);
+    }
+    (legacyMatch['game'] as Map).remove('startedAt');
+    await legacyFile.writeAsString(jsonEncode(legacyData));
+    final legacy = DotWarServer(file: legacyFile);
+    await legacy.load();
+    final legacyProfile = object(
+      (await legacy.dispatch('/profile', {}, clients[first].token))['profile'],
+    );
+    final oldMatch = object((legacyProfile['recentMatches'] as List).single);
+    check(
+      legacyProfile['createdAt'] == null &&
+          legacyProfile['wins'] == 1 &&
+          (legacyProfile['mmrHistory'] as List).isEmpty &&
+          oldMatch['opponentId'] == ids[1 - first] &&
+          oldMatch['duration'] == null,
+      'older matches contribute results without invented timestamps or rating points',
+    );
+
+    final client = clients[first];
+    final time = DateTime.parse(historyEntry['time'] as String);
+    final draw = Game(4, ['Игрок', 'Бот'])..finished = true;
+    for (var i = 0; i < 6; i++) {
+      await client.call('/history/local', {
+        'id': 'local-$i',
+        'time': time.subtract(Duration(seconds: i + 1)).toIso8601String(),
+        'mode': i == 0 ? 'lan' : 'single',
+        'player': 1,
+        'rated': true,
+        'delta': 999,
+        'mmrAfter': 999,
+        'game': draw.toJson(),
+      });
+    }
+    final updated = object((await client.call('/profile'))['profile']);
+    final latest = (updated['recentMatches'] as List).map(object).toList();
+    final modes = object(updated['gamesByMode']);
+    check(
+      updated['gamesPlayed'] == 7 &&
+          updated['draws'] == 6 &&
+          updated['wins'] == 1 &&
+          updated['currentStreak'] == 1 &&
+          updated['ratedGames'] == 1 &&
+          updated['unratedGames'] == 6 &&
+          modes['single'] == 5 &&
+          modes['lan'] == 1 &&
+          modes['online'] == 1 &&
+          latest.length == 5 &&
+          latest.first['id'] == id &&
+          latest[1]['id'] == 'local-0' &&
+          latest[1]['mmrChange'] == null &&
+          updated['mmr'] == 125,
+      'local games are unrated, dated, counted by mode and limited in profile',
+    );
+    final page = await client.call('/history', {'limit': 2});
+    final rest = await client.call('/history', {'after': page['nextCursor']});
+    check(
+      (page['history'] as List).length == 2 &&
+          (rest['history'] as List).length == 5 &&
+          rest['nextCursor'] == null,
+      'full replay history supports cursor pagination',
     );
 
     await exerciseLan(File('${directory.path}/device.json'));

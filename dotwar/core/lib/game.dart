@@ -50,6 +50,7 @@ class Game {
       active: active,
       turnSeconds: turnSeconds,
       treasures: treasures,
+      startedAt: DateTime.now().millisecondsSinceEpoch,
     );
   }
 
@@ -59,6 +60,7 @@ class Game {
     required this.active,
     required this.turnSeconds,
     required Iterable<int> treasures,
+    required this.startedAt,
   }) : players = List.unmodifiable(players),
        colors = List.filled((size + 1) * (size + 1), 0) {
     if (size < 4 || size > 20 || players.length < 2 || players.length > 3) {
@@ -106,6 +108,7 @@ class Game {
       active: json['active'] as int,
       turnSeconds: json['turnSeconds'] as int? ?? 0,
       treasures: (json['treasures'] as List?)?.cast<int>() ?? const [],
+      startedAt: json['startedAt'] as int?,
     );
     game.colors.setAll(0, List<int>.from(json['colors'] as List));
     game.territories.addAll(
@@ -128,6 +131,7 @@ class Game {
 
   final int size;
   final int turnSeconds;
+  final int? startedAt;
   int? turnDeadline;
   final List<String> players;
   // Row-major cell IDs, not vertex IDs.
@@ -163,6 +167,7 @@ class Game {
 
   Map<String, dynamic> toJson() => {
     'size': size,
+    'startedAt': ?startedAt,
     'players': players,
     if (treasures.isNotEmpty) 'treasures': treasures,
     'colors': colors,
@@ -774,6 +779,7 @@ class GameReplay {
           : _source.moves.first['player'] as int,
       treasures: _source.treasures,
       turnSeconds: _source.turnSeconds,
+      startedAt: _source.startedAt,
     )..turnDeadline = null;
   }
 
