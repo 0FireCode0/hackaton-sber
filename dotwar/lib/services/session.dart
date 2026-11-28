@@ -22,6 +22,8 @@ class Session extends ChangeNotifier {
   Json? profile;
   bool loading = true;
   String? startupError;
+  String? _onlineError;
+  bool _refreshingConnection = false;
   Timer? _connectionTimer;
   Future<bool>? _connectionProbe;
   Future<Json>? _deviceProbe;
@@ -31,6 +33,7 @@ class Session extends ChangeNotifier {
   bool get dark => settings['dark'] == true;
   bool get online =>
       !loading && startupError == null && client.endpoint != null;
+  String? get onlineError => _onlineError;
   String get label => profile?['name'] as String? ?? '';
   String get key => client.endpoint?.toString() ?? 'local';
   Json get _tokens => object(settings['tokens'] ?? {});
@@ -159,7 +162,11 @@ class Session extends ChangeNotifier {
 
   Future<bool> connectOnline({bool interactive = false}) async {
     final remote = _remote;
-    if (remote == null || _disposed) return false;
+    if (_disposed) return false;
+    if (remote == null) {
+      _onlineError = 'Адрес онлайн-сервера не настроен или не использует HTTPS';
+      return false;
+    }
     if (client == remote) return true;
     if (_connectionProbe case final Future<bool> pending) {
       final result = await pending;
@@ -186,6 +193,7 @@ class Session extends ChangeNotifier {
       if (health['service'] != 'DotWar' ||
           health['protocol'] != 1 ||
           health['lan'] == true) {
+        _onlineError = 'Сервер не поддерживает протокол онлайн-игры';
         return false;
       }
       final token = _storedToken(endpoint);
@@ -196,33 +204,41 @@ class Session extends ChangeNotifier {
         return false;
       }
       client = remote;
+      _onlineError = null;
       profile = remoteProfile;
       _rememberName();
       if (_rememberHistoryOwner(remote, remoteProfile)) await _persist();
       _notify();
       _syncHistoryOnConnect();
       return true;
-    } on ApiError {
+    } on ApiError catch (error) {
+      _onlineError = error.message;
       return false;
     }
   }
 
   Future<void> _refreshConnection() async {
-    if (_disposed || loading) return;
+    if (_disposed || loading || _refreshingConnection) return;
+    _refreshingConnection = true;
     try {
       final remote = _remote;
       if (remote == null) return;
       if (client == remote) {
         try {
           await remote.call('/health');
-        } on ApiError {
-          if (!_disposed && client == remote) await _activateOffline();
+        } on ApiError catch (error) {
+          if (!_disposed && client == remote) {
+            _onlineError = error.message;
+            await _activateOffline();
+          }
         }
       } else {
         await connectOnline();
       }
     } on FileSystemException {
       // A failed write shouldn't interrupt a game or strand the current page.
+    } finally {
+      _refreshingConnection = false;
     }
   }
 

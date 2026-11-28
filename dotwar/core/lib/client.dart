@@ -6,7 +6,12 @@ import 'server.dart';
 
 class DotWarClient {
   DotWarClient.local(this.local) : endpoint = null;
-  DotWarClient.network(this.endpoint) : local = null;
+  DotWarClient.network(this.endpoint) : local = null {
+    if (endpoint?.scheme == 'https') {
+      // The connection deadline includes the TLS handshake, not just TCP.
+      _http.connectionTimeout = const Duration(seconds: 10);
+    }
+  }
   final DotWarServer? local;
   final Uri? endpoint;
   String? token;
@@ -25,7 +30,11 @@ class DotWarClient {
     try {
       final request = await _http
           .openUrl(route == '/health' ? 'GET' : 'POST', url)
-          .timeout(const Duration(seconds: 6));
+          .timeout(
+            api.scheme == 'https'
+                ? const Duration(seconds: 12)
+                : const Duration(seconds: 6),
+          );
       request.followRedirects = false;
       if (authorization != null)
         request.headers.set('authorization', 'Bearer $authorization');

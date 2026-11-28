@@ -241,6 +241,7 @@ class _LobbyPageState extends State<LobbyPage> {
   int _turnSeconds = Game.defaultTurnSeconds;
   bool _turnClock = false;
   String? _error;
+  int _onlineRevision = 0;
   List<Json> _rooms = [];
   String get _mode => widget.lan ? 'Локальная сеть' : 'Через интернет';
 
@@ -254,9 +255,10 @@ class _LobbyPageState extends State<LobbyPage> {
           if (mounted) setState(() {});
         }),
       );
-    } else if (widget.session.online) {
-      _client = widget.session.client;
-      unawaited(_refresh());
+    } else {
+      widget.session.addListener(_syncOnlineClient);
+      _client = _authenticatedClient;
+      if (_client != null) unawaited(_refresh());
     }
     _timer = Timer.periodic(const Duration(seconds: 2), (_) {
       if (mounted) {
@@ -274,6 +276,8 @@ class _LobbyPageState extends State<LobbyPage> {
     if (widget.lan) {
       _client?.close();
       unawaited(_host?.close());
+    } else {
+      widget.session.removeListener(_syncOnlineClient);
     }
     super.dispose();
   }
@@ -284,12 +288,32 @@ class _LobbyPageState extends State<LobbyPage> {
           .where((e) => DateTime.now().difference(e.value.$2).inSeconds <= 8)
           .toList();
 
+  DotWarClient? get _authenticatedClient =>
+      widget.session.online && widget.session.profile != null
+      ? widget.session.client
+      : null;
+
+  void _syncOnlineClient() {
+    final next = _authenticatedClient;
+    if (next == _client) return;
+    setState(() {
+      _client = next;
+      _onlineRevision++;
+      _rooms = [];
+      _turnClock = false;
+      _error = null;
+    });
+    if (next != null) unawaited(_refresh());
+  }
+
   Future<void> _refresh() async {
-    if (_client == null || _fetch || !mounted || _busy) return;
+    final client = _client;
+    if (client == null || _fetch || !mounted || _busy) return;
+    final revision = _onlineRevision;
     _fetch = true;
     try {
-      final response = await _client!.call('/rooms/list');
-      if (mounted) {
+      final response = await client.call('/rooms/list');
+      if (mounted && revision == _onlineRevision) {
         setState(() {
           _rooms = (response['rooms'] as List).map(object).toList();
           _turnClock = response['turnClock'] == true;
@@ -297,9 +321,14 @@ class _LobbyPageState extends State<LobbyPage> {
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted && revision == _onlineRevision) {
+        setState(() => _error = e.toString());
+      }
     } finally {
       _fetch = false;
+      if (mounted && revision != _onlineRevision && _client != null) {
+        unawaited(_refresh());
+      }
     }
   }
 
@@ -423,17 +452,28 @@ class _LobbyPageState extends State<LobbyPage> {
   }
 
   Future<void> _setupOnline() async {
-    final connected = await widget.session.connectOnline(interactive: true);
-    if (!mounted) return;
-    if (!connected) {
-      toast(context, 'Нет подключения к интернету');
-      return;
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final connected = await widget.session.connectOnline(interactive: true);
+      if (!mounted) return;
+      if (!connected) {
+        setState(
+          () => _error = widget.session.onlineError ?? 'Нет связи с сервером',
+        );
+        return;
+      }
+      if (widget.session.profile == null) {
+        Navigator.popUntil(context, (route) => route.isFirst);
+        return;
+      }
+      _syncOnlineClient();
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
-    if (widget.session.profile == null) {
-      Navigator.popUntil(context, (route) => route.isFirst);
-      return;
-    }
-    setState(() => _client = widget.session.client);
     await _refresh();
   }
 
@@ -445,7 +485,14 @@ class _LobbyPageState extends State<LobbyPage> {
       const SizedBox(height: 35),
       title('Онлайн-игра недоступна', fontSize: 24),
       const SizedBox(height: 16),
-      ActionButton('Подключиться', _setupOnline),
+      if ((_error ?? widget.session.onlineError) case final String reason) ...[
+        muted(context, reason, center: true),
+        const SizedBox(height: 12),
+      ],
+      ActionButton(
+        _busy ? 'Подключение…' : 'Подключиться',
+        _busy ? null : _setupOnline,
+      ),
     ];
     final creation = [
       BoardSize(_size, (size) => setState(() => _size = size)),
@@ -559,7 +606,7 @@ class _LobbyPageState extends State<LobbyPage> {
         actions: [
           IconButton(
             tooltip: 'Обновить список',
-            onPressed: _busy ? null : _refresh,
+            onPressed: _busy ? null : (offline ? _setupOnline : _refresh),
             icon: const Icon(Icons.refresh),
           ),
         ],

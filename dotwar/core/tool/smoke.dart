@@ -84,6 +84,23 @@ void exerciseTurnRules() {
     manual.scores2[0] == 2 && manual.territories.length == 1,
     'manual contour becomes a wall and counts the square',
   );
+  check(
+    manual.bonusTurn && manual.active == 0,
+    'closing an existing wall manually leaves the bonus with its owner',
+  );
+  final rivalWall = Game(4, ['Первый', 'Второй']);
+  for (final point in [0, 1, 5]) {
+    rivalWall.colors[point] = 2;
+  }
+  try {
+    rivalWall.capture([0, 1, 5]);
+    throw StateError('claiming a rival wall was accepted');
+  } on GameRule {
+    check(
+      rivalWall.moves.isEmpty && rivalWall.territories.isEmpty,
+      'rejecting a rival wall does not score or consume a turn',
+    );
+  }
 
   final ring = Game(20, ['Игрок', 'Бот']);
   final wall = [
@@ -104,35 +121,48 @@ void exerciseTurnRules() {
 
   final bot = Game(4, ['Игрок', 'Бот'], active: 1);
   bot.colors[6] = bot.colors[7] = 2;
-  bot.playBot(2, Random(8), player: 1);
+  bot.playBot(1, Random(8), player: 1);
   check(
     bot.territories.single.player == 1 &&
-        bot.active == 0 &&
+        bot.active == 1 &&
+        bot.bonusTurn &&
         bot.moves.length == 1 &&
         bot.colors.where((c) => c == 2).length == 3,
-    'bot gets one placement after a capture and gives back the turn',
+    'a normal bot capture grants the same bonus as a human capture',
+  );
+  bot.playBot(1, Random(8), player: 1);
+  check(
+    bot.active == 0 && !bot.bonusTurn && bot.moves.length == 2,
+    'the bot yields after its one bonus turn',
   );
   try {
-    bot.playBot(2, Random(8), player: 1);
+    bot.playBot(1, Random(8), player: 1);
     throw StateError('bot played on human turn');
   } on GameRule {
     check(
-      bot.active == 0 && bot.moves.length == 1,
+      bot.active == 0 && bot.moves.length == 2,
       'out-of-turn bot did not mutate the game',
     );
   }
 
   final demo = Game(4, ['Бот 1', 'Бот 2']);
-  demo.colors[6] = demo.colors[7] = 1;
-  demo.playBot(2, Random(8), player: 0, grantBonus: true);
+  for (final point in [0, 1, 5, 19, 23, 24]) {
+    demo.colors[point] = 1;
+  }
+  demo.colors[6] = demo.colors[18] = 2;
+  demo.applyBotMove((vertex: null, wall: [0, 1, 5]), player: 0);
   check(
     demo.territories.single.player == 0 && demo.bonusTurn && demo.active == 0,
     'a demo bot keeps the turn after its first capture',
   );
-  demo.playBot(2, Random(8), player: demo.active, grantBonus: true);
+  demo.applyBotMove((vertex: null, wall: [19, 23, 24]), player: 0);
   check(
-    demo.active == 1 && !demo.bonusTurn && demo.moves.length == 2,
-    'the second demo bot plays after the bonus turn',
+    demo.active == 1 &&
+        !demo.bonusTurn &&
+        demo.territories.length == 2 &&
+        demo.moves.length == 2 &&
+        demo.moves.last['action'] == 'Захват',
+    'an already planned capture on the bonus cannot chain another turn',
   );
 }
 
@@ -248,35 +278,100 @@ void exerciseTurnClock() {
   );
 }
 
-void exerciseHardBot() {
+const hardBotSmokeBudget = Duration(milliseconds: 35);
+
+Future<void> exerciseHardBot() async {
   final weighted = Game(4, ['Бот', 'Игрок'], treasures: [0]);
-  for (final point in [0, 1, 13, 14, 18]) {
+  weighted.colors.fillRange(0, weighted.colors.length, 2);
+  for (final point in [0, 1, 6]) {
     weighted.colors[point] = 1;
   }
-  weighted.playBot(2, Random(8), player: 0);
-  final move = weighted.moves.single;
+  weighted.colors[5] = 0;
+  weighted.capture([0, 1, 6]);
+  weighted.playBot(2, Random(8), player: 0, budget: hardBotSmokeBudget);
+  final move = weighted.moves.last;
   check(
-    weighted.territories.single.wall.length == 3 &&
-        weighted.scores2[0] == 4 &&
-        move['gained2'] == 4 &&
-        weighted.colors.where((color) => color == 1).length == 6 &&
-        weighted.active == 1 &&
+    weighted.territories.single.wall.length == 4 &&
+        weighted.scores2[0] == 10 &&
+        move['gained2'] == 6 &&
+        move['vertex'] == 5 &&
+        weighted.finished &&
         !weighted.bonusTurn,
-    'hard bot prefers a weighted half-cell to a larger geometric capture',
+    'hard bot completes a treasure and only scores the new area on the bonus',
   );
 
   final capture = Game(6, ['Бот', 'Игрок']);
-  for (final point in [1, 9, 15, 33, 41, 47]) {
+  capture.colors.fillRange(0, capture.colors.length, 2);
+  for (final point in [1, 9, 15]) {
     capture.colors[point] = 1;
   }
-  capture.colors[8] = 2;
-  capture.playBot(2, Random(8), player: 0);
+  capture.colors[7] = 0;
+  capture.playBot(2, Random(8), player: 0, budget: hardBotSmokeBudget);
   check(
     capture.scores2[0] == 4 &&
         capture.colors[8] == 1 &&
         capture.moves.single['taken'] == 1 &&
-        capture.active == 1,
-    'hard bot breaks equal area scores by enemy points actually captured',
+        capture.finished &&
+        !capture.bonusTurn,
+    'hard bot recognizes an immediate diamond capture instead of a quiet finish',
+  );
+
+  final timed = Game(4, ['Бот', 'Игрок'], treasures: [0], turnSeconds: 5);
+  timed.colors[0] = timed.colors[1] = timed.colors[5] = 1;
+  timed.colors[6] = 2; // No free point can close a wall with these allies.
+  timed.restartClock(DateTime.now().subtract(const Duration(seconds: 2)));
+  final deadline = timed.turnDeadline!;
+  final before = jsonEncode(timed.toJson());
+  final planning = timed.planHardBot(budget: hardBotSmokeBudget);
+  check(jsonEncode(timed.toJson()) == before, 'starting search is read-only');
+  final plan = await planning;
+  check(jsonEncode(timed.toJson()) == before, 'isolate search is read-only');
+  final wall = plan.wall;
+  check(
+    plan.vertex == null &&
+        wall != null &&
+        wall.length == 3 &&
+        wall.toSet().containsAll([0, 1, 5]),
+    'hard bot finds the legal wall made entirely of existing points',
+  );
+
+  final expired = Game.fromJson(timed.toJson());
+  final pending = expired.planHardBot(budget: hardBotSmokeBudget);
+  check(
+    expired.expireTurn(DateTime.fromMillisecondsSinceEpoch(deadline)),
+    'the live clock can expire while the bot search is pending',
+  );
+  final stale = await pending;
+  final afterTimeout = jsonEncode(expired.toJson());
+  try {
+    expired.applyBotMove(stale, player: 0);
+    throw StateError('an expired bot turn was allowed to move');
+  } on GameRule {
+    check(
+      jsonEncode(expired.toJson()) == afterTimeout &&
+          expired.active == 1 &&
+          !expired.bonusTurn &&
+          expired.moves.single['action'] == 'Пропуск по времени',
+      'an old plan cannot alter the state after the bot times out',
+    );
+  }
+
+  timed.applyBotMove(plan, player: 0);
+  check(
+    timed.territories.single.area2 == 4 &&
+        timed.scores2[0] == 4 &&
+        timed.moves.single['vertex'] == null &&
+        timed.colors.where((color) => color == 1).length == 3 &&
+        timed.active == 0 &&
+        timed.bonusTurn &&
+        timed.turnDeadline! > deadline,
+    'existing-point capture uses normal scoring, grants a bonus and renews the clock',
+  );
+  check(
+    timed.expireTurn(DateTime.fromMillisecondsSinceEpoch(timed.turnDeadline!)) &&
+        timed.active == 1 &&
+        !timed.bonusTurn,
+    'the bot bonus expires and passes the turn without another capture',
   );
 }
 
@@ -461,7 +556,7 @@ void exerciseLegacyThreePlayerReplay() {
 Future<void> main() async {
   exerciseTurnRules();
   exerciseTurnClock();
-  exerciseHardBot();
+  await exerciseHardBot();
   exerciseTreasureReplay();
   exerciseLegacyThreePlayerReplay();
   final then = Game(4, ['Ход 1', 'Ход 2']);

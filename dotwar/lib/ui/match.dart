@@ -45,6 +45,7 @@ class _MatchPageState extends State<MatchPage> {
   Game? _game;
   Json? _room;
   Timer? _poll, _botTimer, _clockTimer, _demoTimer;
+  Object? _botRequest, _demoRequest;
   bool _busy = false, _reported = false, _fetching = false;
   Future<bool>? _reportTask;
   int? _secondsLeft;
@@ -85,7 +86,7 @@ class _MatchPageState extends State<MatchPage> {
     }
     if (_demo) {
       _demoFrames.add(_demoSnapshot());
-      _advanceDemo();
+      unawaited(_advanceDemo());
     }
     if (_online) {
       _poll = Timer.periodic(
@@ -224,61 +225,71 @@ class _MatchPageState extends State<MatchPage> {
     }
   }
 
-  Future<void> _botSettings() async {
-    var selected = _botLevel!;
-    final level = await showDialog<int>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Сложность бота'),
-        content: BotDifficultyField(
-          'Сложность',
-          selected,
-          (level) => selected = level,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Отмена'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, selected),
-            child: const Text('Готово'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || level == null || _game!.finished || level == _botLevel) {
-      return;
+  void _changeBotDifficulty(int player, int level) {
+    final game = _game!;
+    if (game.finished) return;
+    if (_demo) {
+      if (_demoLevels[player] == level) return;
+      final invalidate = _demoRequest != null && game.active == player;
+      setState(() {
+        _demoLevels[player] = level;
+        if (invalidate) _demoRequest = null;
+      });
+      if (invalidate) _scheduleDemo();
+    } else if (level != _botLevel) {
+      setState(() => _botLevel = level);
+      _scheduleBot();
     }
-    setState(() => _botLevel = level);
-    _scheduleBot();
+  }
+
+  Duration _hardBotBudget(Game game) {
+    const limit = Duration(seconds: 2);
+    final deadline = game.turnDeadline;
+    if (deadline == null) return limit;
+    // Leave time to receive and apply the move before the clock expires.
+    final remaining = deadline - _clockNow.millisecondsSinceEpoch - 250;
+    return Duration(milliseconds: remaining.clamp(0, limit.inMilliseconds));
   }
 
   void _scheduleBot() {
     _botTimer?.cancel();
+    _botRequest = null;
     final game = _game;
     final level = _botLevel;
-    if (game == null || level == null || !_botTurn || game.endRequestedBy != null) {
+    if (game == null ||
+        level == null ||
+        !_botTurn ||
+        game.endRequestedBy != null) {
       return;
     }
+    final request = _botRequest = Object();
     final turn = game.moves.length;
-    _botTimer = Timer(const Duration(milliseconds: 360), () {
-      if (!mounted ||
-          !_botTurn ||
-          _game != game ||
-          game.moves.length != turn ||
-          game.endRequestedBy != null) {
+    bool current() =>
+        mounted &&
+        _botRequest == request &&
+        _game == game &&
+        _botLevel == level &&
+        _botTurn &&
+        game.moves.length == turn &&
+        game.endRequestedBy == null;
+
+    _botTimer = Timer(const Duration(milliseconds: 360), () async {
+      if (!current() || _tickClock()) return;
+      try {
+        if (level < 2) {
+          game.playBot(level, _random, player: 1);
+        } else {
+          final move = await game.planHardBot(budget: _hardBotBudget(game));
+          if (!current() || _tickClock()) return;
+          game.applyBotMove(move, player: 1);
+        }
+      } on GameRule catch (e) {
+        if (mounted && current()) toast(context, e);
         return;
       }
-      if (_tickClock()) return;
-      try {
-        game.playBot(level, _random, player: 1);
-        setState(() => _secondsLeft = game.secondsRemaining(_clockNow));
-        _saveFinished();
-        _scheduleBot();
-      } on GameRule catch (e) {
-        toast(context, e);
-      }
+      setState(() => _secondsLeft = game.secondsRemaining(_clockNow));
+      _saveFinished();
+      _scheduleBot();
     });
   }
 
@@ -315,97 +326,110 @@ class _MatchPageState extends State<MatchPage> {
   bool get _canAdvanceDemo =>
       _demoIndex < _demoFrames.length - 1 || !_game!.finished;
 
-  void _advanceDemo() {
-    if (!_canAdvanceDemo) return;
-    if (_demoIndex == _demoFrames.length - 1) {
-      final game = _game!;
-      game.playBot(
-        _demoLevels[game.active],
-        _random,
-        player: game.active,
-        grantBonus: true,
-      );
-      _demoFrames.add(_demoSnapshot());
-    }
-    _demoIndex++;
-  }
+  Future<void> _advanceDemo() async {
+    if (_busy || _demoRequest != null || !_canAdvanceDemo) return;
+    final game = _game!;
+    final frame = _demoIndex;
+    final generate = frame == _demoFrames.length - 1;
+    if (generate) {
+      final player = game.active;
+      final level = _demoLevels[player];
+      final turn = game.moves.length;
+      final request = level < 2 ? null : Object();
+      bool current() =>
+          mounted &&
+          _demoRequest == request &&
+          _game == game &&
+          !game.finished &&
+          _demoLevels[player] == level &&
+          game.active == player &&
+          game.moves.length == turn &&
+          _demoIndex == frame &&
+          _demoFrames.length == frame + 1;
 
-  void _stepDemo(int direction) {
-    setState(() {
-      _demoAuto = false;
-      if (direction < 0) {
-        _demoIndex--;
-      } else {
-        _advanceDemo();
+      try {
+        if (request == null) {
+          game.playBot(level, _random, player: player);
+        } else {
+          setState(() => _demoRequest = request);
+          final move = await game.planHardBot();
+          if (!current()) return;
+          game.applyBotMove(move, player: player);
+        }
+      } on GameRule catch (e) {
+        if (mounted && current()) {
+          setState(() {
+            _demoRequest = null;
+            _demoAuto = false;
+          });
+          toast(context, e);
+        }
+        return;
       }
+    }
+    setState(() {
+      _demoRequest = null;
+      if (generate) _demoFrames.add(_demoSnapshot());
+      _demoIndex++;
+      if (!_canAdvanceDemo) _demoAuto = false;
     });
     _scheduleDemo();
     _saveFinished();
   }
 
+  void _stepDemo(int direction) {
+    if (direction < 0 ? _demoIndex == 0 : _demoRequest != null) return;
+    _demoTimer?.cancel();
+    setState(() {
+      _demoAuto = false;
+      if (direction < 0) {
+        _demoRequest = null;
+        _demoIndex--;
+      }
+    });
+    if (direction > 0) unawaited(_advanceDemo());
+  }
+
   void _scheduleDemo() {
     _demoTimer?.cancel();
-    if (!_demoAuto || !_canAdvanceDemo) return;
+    if (!_demoAuto || _demoRequest != null || !_canAdvanceDemo) return;
     _demoTimer = Timer(Duration(milliseconds: _demoDelay), () {
-      if (!mounted) return;
-      setState(() {
-        _advanceDemo();
-        if (!_canAdvanceDemo) _demoAuto = false;
-      });
-      _scheduleDemo();
-      _saveFinished();
+      if (mounted) unawaited(_advanceDemo());
     });
   }
 
   Future<void> _demoSettings() async {
     _demoTimer?.cancel();
+    if (_demoAuto) setState(() => _demoRequest = null);
     await showDialog<void>(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, update) => AlertDialog(
-          title: const Text('Настройки демо'),
-          scrollable: true,
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (var player = 0; player < 2; player++) ...[
-                BotDifficultyField(
-                  'Сложность бота ${player + 1}',
-                  _demoLevels[player],
-                  (level) => update(() => _demoLevels[player] = level),
-                ),
-                const SizedBox(height: 12),
-              ],
-              DropdownButtonFormField<int>(
-                isExpanded: true,
-                initialValue: _demoDelay,
-                decoration: const InputDecoration(labelText: 'Скорость показа'),
-                items: const [
-                  DropdownMenuItem(
-                    value: 2000,
-                    child: Text('Медленно · 2 сек.'),
-                  ),
-                  DropdownMenuItem(value: 1000, child: Text('Обычно · 1 сек.')),
-                  DropdownMenuItem(
-                    value: 400,
-                    child: Text('Быстро · 0,4 сек.'),
-                  ),
-                  DropdownMenuItem(
-                    value: 150,
-                    child: Text('Очень быстро · 0,15 сек.'),
-                  ),
-                ],
-                onChanged: (delay) => update(() => _demoDelay = delay!),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Готово'),
+      builder: (context) => AlertDialog(
+        title: const Text('Настройки демо'),
+        scrollable: true,
+        content: DropdownButtonFormField<int>(
+          isExpanded: true,
+          initialValue: _demoDelay,
+          decoration: const InputDecoration(labelText: 'Скорость показа'),
+          items: const [
+            DropdownMenuItem(value: 2000, child: Text('Медленно · 2 сек.')),
+            DropdownMenuItem(value: 1000, child: Text('Обычно · 1 сек.')),
+            DropdownMenuItem(
+              value: 400,
+              child: Text('Быстро · 0,4 сек.'),
+            ),
+            DropdownMenuItem(
+              value: 150,
+              child: Text('Очень быстро · 0,15 сек.'),
             ),
           ],
+          onChanged: (delay) => _demoDelay = delay!,
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Готово'),
+          ),
+        ],
       ),
     );
     if (mounted) _scheduleDemo();
@@ -417,6 +441,7 @@ class _MatchPageState extends State<MatchPage> {
     setState(() {
       _busy = true;
       _demoAuto = false;
+      _demoRequest = null;
       _game!.finishDemo();
       _demoFrames.last = _demoSnapshot();
       if (!leave) _demoIndex = _demoFrames.length - 1;
@@ -520,9 +545,16 @@ class _MatchPageState extends State<MatchPage> {
     );
 
     Widget scoresPanel(bool desktop) {
-      Widget score(int i) => Panel(
-        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
-        child: Row(
+      final theme = Theme.of(context);
+      Widget score(int i) {
+        final level = _game!.finished
+            ? null
+            : _demo
+            ? _demoLevels[i]
+            : i == 1
+            ? _botLevel
+            : null;
+        final header = Row(
           children: [
             Icon(Icons.circle, color: p.player(i), size: 10),
             const SizedBox(width: 7),
@@ -540,8 +572,37 @@ class _MatchPageState extends State<MatchPage> {
               style: const TextStyle(fontWeight: FontWeight.w800),
             ),
           ],
-        ),
-      );
+        );
+        return Panel(
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+          child: level == null
+              ? header
+              : Column(
+                  children: [
+                    header,
+                    const SizedBox(height: 6),
+                    Theme(
+                      data: theme.copyWith(
+                        inputDecorationTheme: theme.inputDecorationTheme
+                            .copyWith(
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                vertical: 8,
+                                horizontal: 8,
+                              ),
+                            ),
+                      ),
+                      child: BotDifficultyField(
+                        'Сложность',
+                        min(level, 2),
+                        (level) => _changeBotDifficulty(i, level),
+                      ),
+                    ),
+                  ],
+                ),
+        );
+      }
+
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -553,6 +614,7 @@ class _MatchPageState extends State<MatchPage> {
               )
           else
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 for (var i = 0; i < game.players.length; i++) ...[
                   if (i > 0) const SizedBox(width: 5),
@@ -591,7 +653,7 @@ class _MatchPageState extends State<MatchPage> {
           ),
           if (game.treasures.isNotEmpty)
             muted(context, 'Клад: 5 кл² · половина: 2 кл²', center: true, size: 12),
-          if (game.bonusTurn && !game.finished && !_botTurn)
+          if (game.bonusTurn && !game.finished)
             Text(
               'Дополнительный ход',
               style: TextStyle(color: p.red, fontWeight: FontWeight.w700),
@@ -713,7 +775,9 @@ class _MatchPageState extends State<MatchPage> {
             Expanded(
               child: ActionButton(
                 'Ход вперёд',
-                _busy || !_canAdvanceDemo ? null : () => _stepDemo(1),
+                _busy || _demoRequest != null || !_canAdvanceDemo
+                    ? null
+                    : () => _stepDemo(1),
                 height: 44,
               ),
             ),
@@ -743,7 +807,10 @@ class _MatchPageState extends State<MatchPage> {
               onPressed: _busy || !_canAdvanceDemo
                   ? null
                   : () {
-                      setState(() => _demoAuto = !_demoAuto);
+                      setState(() {
+                        _demoAuto = !_demoAuto;
+                        if (!_demoAuto) _demoRequest = null;
+                      });
                       _scheduleDemo();
                     },
               icon: Icon(_demoAuto ? Icons.pause : Icons.play_arrow),
@@ -759,12 +826,6 @@ class _MatchPageState extends State<MatchPage> {
               icon: const Icon(Icons.flag_outlined),
             ),
           ] else if (!game.finished) ...[
-            if (_botLevel != null)
-              IconButton(
-                tooltip: 'Сложность бота',
-                onPressed: _botSettings,
-                icon: const Icon(Icons.tune),
-              ),
             IconButton(
               tooltip: 'Предложить завершить',
               onPressed: _busy || offer != null ? null : () => _action('end'),
