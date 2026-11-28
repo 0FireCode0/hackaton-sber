@@ -271,18 +271,6 @@ class Session extends ChangeNotifier {
     return credentials['recovery'] as String?;
   }
 
-  Future<void> confirmEmail(String challengeId, String code) async {
-    final target = client;
-    final response = await target.call('/profile/email/confirm', {
-      'challengeId': challengeId,
-      'code': code,
-    });
-    if (client == target) {
-      profile = object(response['profile']);
-      _notify();
-    }
-  }
-
   Future<void> saveProfile(
     String name,
     String avatar,

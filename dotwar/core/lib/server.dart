@@ -28,25 +28,8 @@ String rankOf(int mmr) => switch (mmr) {
 
 Json object(Object? value) => Map<String, dynamic>.from(value as Map);
 
-class _EmailCode {
-  _EmailCode(this.id, this.email, this.digest, this.expires, this.accountId);
-
-  final String id;
-  final String email;
-  final String digest;
-  final DateTime expires;
-  final String? accountId;
-  int remaining = 5;
-}
-
 class DotWarServer {
-  DotWarServer({
-    this.file,
-    this.lanOnly = false,
-    Future<void> Function(String, String)? sendEmailCode,
-    DateTime Function()? emailClock,
-  }) : _sendEmailCode = sendEmailCode,
-       _emailClock = emailClock ?? DateTime.now;
+  DotWarServer({this.file, this.lanOnly = false});
 
   final File? file;
   final bool lanOnly;
@@ -55,14 +38,6 @@ class DotWarServer {
   final _rooms = <String, Json>{};
   final _games = <String, Game>{};
   final _sessions = <String, (String, DateTime)>{};
-  final Future<void> Function(String, String)? _sendEmailCode;
-  final DateTime Function() _emailClock;
-  late final _emailMac = Hmac(
-    sha256,
-    List.generate(32, (_) => _secure.nextInt(256)),
-  );
-  final _emailCodes = <String, _EmailCode>{};
-  final _emailSends = <String, List<DateTime>>{};
   final _rate = <String, List<DateTime>>{};
   Future<void> _writes = Future.value();
   HttpServer? _http;
@@ -237,7 +212,6 @@ class DotWarServer {
       if (place != null) 'place': place,
       if (private) ...{
         'email': account['email'],
-        'emailVerifiedAt': account['emailVerifiedAt'],
         'allowInvites': account['allowInvites'],
       },
     };
@@ -289,7 +263,7 @@ class DotWarServer {
       throw const ApiError('Логин: 3–24 латинские буквы, цифры или _');
     }
     if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
-      throw const ApiError('Укажите действующую почту');
+      throw const ApiError('Укажите корректный адрес почты');
     }
     return (login, email);
   }
@@ -300,101 +274,6 @@ class DotWarServer {
     )) {
       throw const ApiError('Логин или почта уже используются', 409);
     }
-  }
-
-  String _emailDigest(String id, String code) =>
-      _emailMac.convert(utf8.encode('$id:$code')).toString();
-
-  Future<Json> _startEmailVerification(
-    String email,
-    Json data, {
-    String? accountId,
-  }) async {
-    final send = _sendEmailCode;
-    if (send == null) {
-      throw const ApiError('Отправка кодов временно недоступна', 503);
-    }
-    final now = _emailClock();
-    const window = Duration(hours: 1);
-    _emailSends.removeWhere((_, times) => now.difference(times.last) >= window);
-    _emailCodes.removeWhere((_, code) => !code.expires.isAfter(now));
-    final replaces = data['challengeId'] == null
-        ? null
-        : _text(data, 'challengeId', max: 32);
-    final previous = _emailCodes[replaces];
-    if (previous != null &&
-        (previous.email != email || previous.accountId != accountId)) {
-      throw const ApiError('Код недействителен. Запросите новый код');
-    }
-    final sends = _emailSends.putIfAbsent(email, () => []);
-    sends.removeWhere((time) => now.difference(time) >= window);
-    if (sends.length >= 3) {
-      throw const ApiError('Можно отправить до трёх кодов в час', 429);
-    }
-    if (sends.isNotEmpty &&
-        now.difference(sends.last) < const Duration(minutes: 1)) {
-      throw const ApiError('Повторите отправку через минуту', 429);
-    }
-    sends.add(now);
-
-    String code;
-    do {
-      code = _secure.nextInt(1000000).toString().padLeft(6, '0');
-    } while (previous != null &&
-        _same(previous.digest, _emailDigest(previous.id, code)));
-    final id = _code(32);
-    try {
-      await send(email, code);
-    } on Exception catch (error) {
-      stderr.writeln('DotWar email delivery: ${error.runtimeType}');
-      throw const ApiError('Не удалось отправить код. Повторите позже', 502);
-    }
-    if (previous != null) _emailCodes.remove(previous.id);
-    _emailCodes[id] = _EmailCode(
-      id,
-      email,
-      _emailDigest(id, code),
-      _emailClock().add(const Duration(minutes: 10)),
-      accountId,
-    );
-    return {'challengeId': id};
-  }
-
-  void _requireEmailCode(_EmailCode? challenge) {
-    if (challenge == null ||
-        !identical(_emailCodes[challenge.id], challenge) ||
-        !challenge.expires.isAfter(_emailClock()) ||
-        challenge.remaining <= 0) {
-      throw const ApiError('Код недействителен. Запросите новый код');
-    }
-  }
-
-  _EmailCode _verifyEmailCode(String email, Json data, {String? accountId}) {
-    final id = _text(data, 'challengeId', max: 32);
-    final code = _text(data, 'code', max: 6);
-    final challenge = _emailCodes[id];
-    _requireEmailCode(challenge);
-    final current = challenge!;
-    if (current.email != email || current.accountId != accountId) {
-      throw const ApiError('Код недействителен. Запросите новый код');
-    }
-    if (!_same(current.digest, _emailDigest(id, code))) {
-      if (--current.remaining == 0) {
-        _emailCodes.remove(id);
-        throw const ApiError('Попытки закончились. Запросите новый код');
-      }
-      throw const ApiError('Неверный код подтверждения');
-    }
-    return current;
-  }
-
-  String _unverifiedEmail(Json account) {
-    final email = account['email'] as String;
-    if (email.isEmpty) throw const ApiError('В этом профиле нет почты');
-    if (account['emailVerifiedAt'] != null) {
-      throw const ApiError('Почта уже подтверждена', 409);
-    }
-    return email;
   }
 
   Json _roomView(Json room, String me, {bool includeGame = false}) => {
@@ -496,21 +375,13 @@ class DotWarServer {
       return _session(a);
     }
     if (!lanOnly) {
-      if (route == '/register/start') {
-        final (login, email) = _registrationIdentity(data);
-        _checkRegistrationAvailable(login, email);
-        return _startEmailVerification(email, data);
-      }
-      if (route == '/register/confirm') {
+      if (route == '/register') {
         final (login, email) = _registrationIdentity(data);
         final password = _password(data);
         _checkRegistrationAvailable(login, email);
-        final challenge = _verifyEmailCode(email, data);
         final salt = _code(24), recovery = _code(24);
         final hash = await _derive(password, salt);
-        _requireEmailCode(challenge);
         _checkRegistrationAvailable(login, email);
-        _emailCodes.remove(challenge.id);
         final id = _id(_accounts);
         final account = _account(
           id,
@@ -519,7 +390,7 @@ class DotWarServer {
           salt,
           hash,
           _digest(recovery),
-        )..['emailVerifiedAt'] = _emailClock().toUtc().toIso8601String();
+        );
         _accounts[id] = account;
         final credentials = _session(account)..['recovery'] = recovery;
         await _save();
@@ -575,19 +446,6 @@ class DotWarServer {
       throw const ApiError('Маршрут недоступен', 404);
     switch (route) {
       case '/profile':
-        return {'profile': _public(account, private: true)};
-      case '/profile/email/start':
-        return _startEmailVerification(
-          _unverifiedEmail(account),
-          data,
-          accountId: me,
-        );
-      case '/profile/email/confirm':
-        final email = _unverifiedEmail(account);
-        final challenge = _verifyEmailCode(email, data, accountId: me);
-        _emailCodes.remove(challenge.id);
-        account['emailVerifiedAt'] = _emailClock().toUtc().toIso8601String();
-        await _save();
         return {'profile': _public(account, private: true)};
       case '/logout':
         _sessions.remove(_digest(token!));
@@ -886,12 +744,9 @@ class DotWarServer {
         throw const ApiError('Используйте POST', 405);
       if ({
         '/login',
-        '/register/start',
-        '/register/confirm',
+        '/register',
         '/recover',
         '/lan/session',
-        '/profile/email/start',
-        '/profile/email/confirm',
       }.contains(route)) {
         final address = request.connectionInfo?.remoteAddress;
         final forwarded = address?.isLoopback == true
