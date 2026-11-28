@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 
 import 'package:dotwar_core/client.dart';
 import 'package:dotwar_core/game.dart';
@@ -8,7 +9,91 @@ void check(bool accepted, String step) {
   if (!accepted) throw StateError(step);
 }
 
+void exerciseTurnRules() {
+  final game = Game(4, ['Игрок', 'Бот']);
+  game.tap(0);
+  game.tap(1);
+  game.tap(2);
+  check(
+    game.placed == 2 && game.colors.where((c) => c == 1).length == 1,
+    'moving the draft never adds a second point',
+  );
+  game.pass();
+  check(
+    game.active == 1 && game.moves.single['vertex'] == 2,
+    'confirming locks the last draft',
+  );
+
+  final human = Game(4, ['Игрок', 'Бот']);
+  human.colors[0] = human.colors[1] = 1;
+  human.tap(5);
+  human.pass();
+  check(
+    human.territories.length == 1 &&
+        human.scores2[0] == 1 &&
+        human.active == 0 &&
+        human.bonusTurn &&
+        human.path.isEmpty,
+    'auto closure shows, scores and grants a human bonus',
+  );
+  human.pass();
+  check(
+    human.active == 1 && !human.bonusTurn,
+    'human can pass a bonus without placing',
+  );
+
+  final manual = Game(4, ['Игрок', 'Бот']);
+  for (final point in [0, 1, 6, 5]) {
+    manual.colors[point] = 1;
+    manual.tap(point);
+  }
+  check(manual.closablePath?.length == 4, 'a closed draft can be previewed');
+  manual.tap(0);
+  check(
+    manual.scores2[0] == 2 && manual.territories.length == 1,
+    'manual contour becomes a wall and counts the square',
+  );
+
+  final ring = Game(20, ['Игрок', 'Бот']);
+  final wall = [
+    for (var x = 0; x < 20; x++) x,
+    for (var y = 0; y < 20; y++) y * 21 + 20,
+    for (var x = 20; x > 0; x--) 420 + x,
+    for (var y = 20; y > 0; y--) y * 21,
+  ];
+  for (final point in wall.skip(1)) {
+    ring.colors[point] = 1;
+  }
+  ring.tap(0);
+  ring.pass();
+  check(
+    ring.territories.single.wall.length == 80 && ring.scores2[0] == 800,
+    'an 80-edge border closes without a depth limit',
+  );
+
+  final bot = Game(4, ['Игрок', 'Бот'], active: 1);
+  bot.colors[6] = bot.colors[7] = 2;
+  bot.playBot(2, Random(8), player: 1);
+  check(
+    bot.territories.single.player == 1 &&
+        bot.active == 0 &&
+        bot.moves.length == 1 &&
+        bot.colors.where((c) => c == 2).length == 3,
+    'bot gets one placement after a capture and gives back the turn',
+  );
+  try {
+    bot.playBot(2, Random(8), player: 1);
+    throw StateError('bot played on human turn');
+  } on GameRule {
+    check(
+      bot.active == 0 && bot.moves.length == 1,
+      'out-of-turn bot did not mutate the game',
+    );
+  }
+}
+
 Future<void> main() async {
+  exerciseTurnRules();
   final then = Game(4, ['Ход 1', 'Ход 2', 'Ход 3']);
   then.tap(0);
   then.cancel();

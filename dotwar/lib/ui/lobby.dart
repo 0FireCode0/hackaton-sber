@@ -14,82 +14,13 @@ import 'match.dart';
 Future<T?> pushPage<T>(BuildContext context, Widget page) =>
     Navigator.of(context).push<T>(MaterialPageRoute(builder: (_) => page));
 
-Future<void> endpointDialog(BuildContext context, Session session) async {
-  final controller = TextEditingController(text: session.endpoint);
-  await showDialog<void>(
-    context: context,
-    builder: (ctx) => _EndpointDialog(session, controller),
-  );
-  controller.dispose();
-}
-
-class _EndpointDialog extends StatefulWidget {
-  const _EndpointDialog(this.session, this.controller);
-  final Session session;
-  final TextEditingController controller;
-  @override
-  State<_EndpointDialog> createState() => _EndpointDialogState();
-}
-
-class _EndpointDialogState extends State<_EndpointDialog> {
-  bool busy = false;
-  String? error;
-  Future<void> connect() async {
-    setState(() {
-      busy = true;
-      error = null;
-    });
-    try {
-      await widget.session.enableOnline(widget.controller.text);
-      if (mounted) Navigator.pop(context);
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          error = e.toString();
-          busy = false;
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Сервер онлайн-игры'),
-    content: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Field(
-          widget.controller,
-          'https://…',
-          Icons.link,
-          type: TextInputType.url,
-        ),
-        if (error != null) ...[
-          const SizedBox(height: 10),
-          Text(error!, style: TextStyle(color: Palette.of(context).red)),
-        ],
-      ],
-    ),
-    actions: [
-      TextButton(
-        onPressed: busy ? null : () => Navigator.pop(context),
-        child: const Text('Отмена'),
-      ),
-      FilledButton(
-        onPressed: busy ? null : connect,
-        child: Text(busy ? 'Проверяем…' : 'Подключиться'),
-      ),
-    ],
-  );
-}
-
 Future<void> recordMatch(
   Session session,
   Game game,
   String id,
   String mode,
 ) async {
-  await session.client.call('/history/local', {
+  await session.recordLocalGame({
     'id': id,
     'mode': mode,
     'game': game.toJson(),
@@ -107,8 +38,7 @@ class _LocalSetupState extends State<LocalSetup> {
   int _size = 10, _seats = 2, _level = 1;
   bool _bot = false;
   late final _first = TextEditingController(text: widget.session.label);
-  final _second = TextEditingController(text: 'Игрок 2'),
-      _third = TextEditingController(text: 'Игрок 3');
+  final _second = TextEditingController(), _third = TextEditingController();
   @override
   void dispose() {
     _first.dispose();
@@ -141,19 +71,21 @@ class _LocalSetupState extends State<LocalSetup> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('На одном устройстве')),
     body: PageBody(
+      desktopAside: const BrandShowcase(),
+      bottom: 12,
       children: [
         const SizedBox(height: 13),
         SegmentedButton<bool>(
           segments: const [
-            ButtonSegment(value: false, label: Text('С друзьями')),
+            ButtonSegment(value: false, label: Text('Вместе')),
             ButtonSegment(value: true, label: Text('С ботом')),
           ],
           selected: {_bot},
           onSelectionChanged: (values) => setState(() => _bot = values.single),
         ),
-        const SizedBox(height: 23),
+        const SizedBox(height: 14),
         BoardSize(_size, (value) => setState(() => _size = value)),
-        const SizedBox(height: 19),
+        const SizedBox(height: 8),
         if (_bot) ...[
           const Text(
             'Сложность',
@@ -182,23 +114,28 @@ class _LocalSetupState extends State<LocalSetup> {
                 setState(() => _seats = values.single),
           ),
         ],
-        const SizedBox(height: 22),
+        const SizedBox(height: 14),
         Field(_first, 'Игрок 1', Icons.person_outline_rounded, maxLength: 16),
         if (!_bot) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
           Field(
             _second,
-            'Игрок 2',
+            'Имя второго игрока',
             Icons.person_outline_rounded,
             maxLength: 16,
           ),
         ],
         if (!_bot && _seats == 3) ...[
-          const SizedBox(height: 12),
-          Field(_third, 'Игрок 3', Icons.person_outline_rounded, maxLength: 16),
+          const SizedBox(height: 8),
+          Field(
+            _third,
+            'Имя третьего игрока',
+            Icons.person_outline_rounded,
+            maxLength: 16,
+          ),
         ],
         const Spacer(),
-        const SizedBox(height: 22),
+        const SizedBox(height: 14),
         ActionButton('Начать игру', _start, icon: Icons.play_arrow_rounded),
       ],
     ),
@@ -353,7 +290,7 @@ class _LobbyPageState extends State<LobbyPage> {
         }
       }
       if (_client == null) {
-        throw const ApiError('Подключитесь к серверу онлайн-игры');
+        throw const ApiError('Нет подключения к онлайн-игре');
       }
       final room = await _client!.call('/rooms/create', {
         'size': _size,
@@ -430,8 +367,12 @@ class _LobbyPageState extends State<LobbyPage> {
   }
 
   Future<void> _setupOnline() async {
-    await endpointDialog(context, widget.session);
-    if (!mounted || !widget.session.online) return;
+    final connected = await widget.session.connectOnline(interactive: true);
+    if (!mounted) return;
+    if (!connected) {
+      toast(context, 'Нет подключения к интернету');
+      return;
+    }
     if (widget.session.profile == null) {
       Navigator.popUntil(context, (route) => route.isFirst);
       return;
@@ -458,9 +399,9 @@ class _LobbyPageState extends State<LobbyPage> {
       children: [
         if (!widget.lan && _client == null) ...[
           const SizedBox(height: 35),
-          title('Подключитесь к серверу', fontSize: 24),
+          title('Онлайн-игра недоступна', fontSize: 24),
           const SizedBox(height: 16),
-          ActionButton('Настроить подключение', _setupOnline),
+          ActionButton('Подключиться', _setupOnline),
         ] else ...[
           const SizedBox(height: 8),
           const Text(

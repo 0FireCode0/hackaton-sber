@@ -280,34 +280,88 @@ class PageBody extends StatelessWidget {
     this.fill = true,
     this.top = 0,
     this.bottom = 20,
+    this.desktopAside,
   });
   final List<Widget> children;
   final double maxWidth, top, bottom;
   final bool fill;
+  final Widget? desktopAside;
   @override
   Widget build(BuildContext context) => SafeArea(
-    bottom: true,
-    child: Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: maxWidth),
-        child: CustomScrollView(
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          slivers: [
-            SliverPadding(
-              padding: EdgeInsets.fromLTRB(24, top, 24, bottom),
-              sliver: fill
-                  ? SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: children,
-                      ),
-                    )
-                  : SliverList.list(children: children),
+    child: LayoutBuilder(
+      builder: (context, constraints) {
+        final desktop = desktopAside != null && constraints.maxWidth >= 800;
+        final content = Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxWidth),
+            child: ScrollConfiguration(
+              behavior: ScrollConfiguration.of(
+                context,
+              ).copyWith(scrollbars: false),
+              child: CustomScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: [
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(
+                      desktop ? 24 : 18,
+                      top,
+                      desktop ? 24 : 18,
+                      bottom,
+                    ),
+                    sliver: fill
+                        ? SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: children,
+                            ),
+                          )
+                        : SliverList.list(children: children),
+                  ),
+                ],
+              ),
             ),
-          ],
-        ),
+          ),
+        );
+        if (!desktop) return content;
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1100),
+            child: Row(
+              children: [
+                Expanded(child: desktopAside!),
+                Expanded(child: content),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class BrandShowcase extends StatelessWidget {
+  const BrandShowcase({super.key});
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Mark(size: 142),
+          const SizedBox(height: 24),
+          title('Твой ход.\nТвоя территория.', fontSize: 42),
+          const SizedBox(height: 14),
+          muted(
+            context,
+            'Захватывайте территории и играйте с друзьями',
+            center: true,
+            size: 17,
+          ),
+        ],
       ),
     ),
   );

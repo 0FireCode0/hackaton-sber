@@ -53,6 +53,7 @@ class Game {
     );
     game.path.addAll(List<int>.from(json['path'] as List));
     game.placed = json['placed'] as int?;
+    game.bonusTurn = json['bonusTurn'] == true;
     game.endRequestedBy = json['endRequestedBy'] as int?;
     game.finished = json['finished'] == true;
     game.finishReason = json['finishReason'] as String?;
@@ -67,6 +68,7 @@ class Game {
   final path = <int>[];
   int active;
   int? placed;
+  bool bonusTurn = false;
   int? endRequestedBy;
   bool finished = false;
   String? finishReason;
@@ -98,6 +100,7 @@ class Game {
     'path': path,
     'active': active,
     'placed': placed,
+    'bonusTurn': bonusTurn,
     'endRequestedBy': endRequestedBy,
     'finished': finished,
     'finishReason': finishReason,
@@ -165,16 +168,28 @@ class Game {
 
   void tap(int id) {
     checkTurn();
-    if (id < 0 || id >= colors.length)
+    if (id < 0 || id >= colors.length) {
       throw const GameRule('Точка за пределами поля');
-    if (path.isEmpty) {
-      if (insideTerritory(id))
+    }
+    if (colors[id] == 0) {
+      if (insideTerritory(id)) {
         throw const GameRule('Точка внутри захваченной территории');
-      if (colors[id] == 0) {
-        colors[id] = turnColor;
-        placed = id;
-      } else if (colors[id] != turnColor) {
-        throw const GameRule('Выберите свободное пересечение или свою точку');
+      }
+      // Until confirmed, a player can move the one provisional point.
+      if (placed case final int previous) colors[previous] = 0;
+      colors[id] = turnColor;
+      placed = id;
+      path
+        ..clear()
+        ..add(id);
+      return;
+    }
+    if (colors[id] != turnColor) {
+      throw const GameRule('Выберите свободное пересечение или свою точку');
+    }
+    if (path.isEmpty) {
+      if (insideTerritory(id)) {
+        throw const GameRule('Точка внутри захваченной территории');
       }
       path.add(id);
       return;
@@ -187,19 +202,32 @@ class Game {
       }
       return;
     }
-    if (colors[id] != turnColor)
-      throw const GameRule('Стена проходит только через свои точки');
-    if (!adjacent(path.last, id))
+    if (id == path.first && path.length == 2) {
+      path.removeLast();
+      return;
+    }
+    if (id != path.first && path.contains(id)) {
+      final index = path.indexOf(id);
+      path.removeRange(index + 1, path.length);
+      return;
+    }
+    if (id != path.first && !adjacent(path.last, id) && !insideTerritory(id)) {
+      cancel();
+      path.add(id);
+      return;
+    }
+    if (!adjacent(path.last, id)) {
       throw const GameRule('Выберите соседнюю точку');
-    if (!edgeFree(path.last, id))
+    }
+    if (!edgeFree(path.last, id)) {
       throw const GameRule('Нельзя вести стену внутри территории');
+    }
     if (id == path.first) {
       if (path.length < 3)
         throw const GameRule('Для замыкания нужны три точки');
       capture(List.of(path));
       return;
     }
-    if (path.contains(id)) throw const GameRule('Точка уже есть в стене');
     for (var i = 1; i < path.length; i++) {
       if (crosses(path.last, id, path[i - 1], path[i]))
         throw const GameRule('Стена не должна пересекаться');
@@ -215,22 +243,44 @@ class Game {
     placed = null;
   }
 
-  void pass() {
+  List<int>? get closablePath =>
+      path.length >= 3 &&
+          adjacent(path.last, path.first) &&
+          _validate(path).error == null
+      ? List.of(path)
+      : null;
+
+  void pass({bool automatic = true, bool grantBonus = true}) {
     checkTurn();
     final p = placed;
-    if (p == null) throw const GameRule('Сначала поставьте точку');
+    final wall =
+        closablePath ?? (automatic && p != null ? findNewCycle(p) : null);
+    if (wall != null) {
+      capture(wall, grantBonus: grantBonus);
+      return;
+    }
+    if (p == null) {
+      if (bonusTurn) {
+        complete(extra: false);
+        return;
+      }
+      throw const GameRule('Поставьте точку или замкните стену');
+    }
     final allies = neighbors(p).where((i) => colors[i] == turnColor).length;
     record('Точка', allies >= 1 ? 'Хороший ход' : 'Плохой ход', 0, p);
     complete(extra: false);
   }
 
-  void capture(List<int> wall) {
-    final bounding = validateBoundary(
-      size,
-      colors,
-      territories.map((t) => t.wall).toList(),
-      wall,
-    );
+  ({String? error, List<int> captured}) _validate(List<int> wall) =>
+      validateBoundary(
+        size,
+        colors,
+        territories.map((t) => t.wall).toList(),
+        wall,
+      );
+  void capture(List<int> wall, {bool grantBonus = true}) {
+    checkTurn();
+    final bounding = _validate(wall);
     if (bounding.error case final String error) throw GameRule(error);
     final before = scores2[active];
     var taken = 0;
@@ -245,12 +295,7 @@ class Game {
     for (final index in bounding.captured.reversed) {
       territories.removeAt(index);
     }
-    var area2 = 0;
-    for (var i = 0; i < wall.length; i++) {
-      final a = wall[i], b = wall[(i + 1) % wall.length];
-      area2 += x(a) * y(b) - x(b) * y(a);
-    }
-    territories.add(Territory(active, wall, area2.abs()));
+    territories.add(Territory(active, wall, _area2(wall)));
     final gained = scores2[active] - before;
     record(
       'Захват',
@@ -259,7 +304,16 @@ class Game {
       placed,
       taken: taken,
     );
-    complete(extra: true);
+    complete(extra: grantBonus);
+  }
+
+  int _area2(List<int> wall) {
+    var area2 = 0;
+    for (var i = 0; i < wall.length; i++) {
+      final a = wall[i], b = wall[(i + 1) % wall.length];
+      area2 += x(a) * y(b) - x(b) * y(a);
+    }
+    return area2.abs();
   }
 
   List<double> get evaluation {
@@ -298,8 +352,10 @@ class Game {
   void complete({required bool extra}) {
     path.clear();
     placed = null;
+    bonusTurn = extra;
     if (!Iterable<int>.generate(colors.length).any(available)) {
       finished = true;
+      bonusTurn = false;
       finishReason = 'Нет свободных пересечений';
     } else if (!extra) {
       active = (active + 1) % players.length;
@@ -318,11 +374,79 @@ class Game {
     endRequestedBy = null;
     if (!accept) return;
     cancel();
+    bonusTurn = false;
     finished = true;
     finishReason = 'По согласию игроков';
   }
 
-  List<int>? findCycle(int start, int limit, {int budget = 500}) {
+  // Removing the new point reduces cycle search to paths between pairs of
+  // its neighbors. BFS finds long, sparse contours without a depth limit.
+  List<int>? findNewCycle(int start) {
+    final links = <int, List<int>>{};
+    List<int> edges(int id) => links.putIfAbsent(
+      id,
+      () => neighbors(id)
+          .where((next) => colors[next] == turnColor && edgeFree(id, next))
+          .toList(),
+    );
+    final around = edges(start);
+    if (around.length < 2) return null;
+    List<int>? best;
+    var bestGain = 0;
+    final parents = List<int>.filled(colors.length, -1);
+    final queue = <int>[];
+    bool diagonal(int a, int b) => x(a) != x(b) && y(a) != y(b);
+    for (final diagonalAllowed in [false, true]) {
+      final eligible = diagonalAllowed
+          ? around
+          : around.where((point) => !diagonal(start, point)).toList();
+      for (var i = 0; i + 1 < eligible.length; i++) {
+        final first = eligible[i];
+        for (final last in eligible.skip(i + 1)) {
+          parents.fillRange(0, parents.length, -1);
+          parents[first] = first;
+          queue
+            ..clear()
+            ..add(first);
+          for (var head = 0; head < queue.length && parents[last] < 0; head++) {
+            final at = queue[head];
+            for (final next in edges(at)) {
+              if (next == start ||
+                  (!diagonalAllowed && diagonal(at, next)) ||
+                  parents[next] >= 0 ||
+                  crosses(at, next, start, first) ||
+                  crosses(at, next, start, last)) {
+                continue;
+              }
+              parents[next] = at;
+              queue.add(next);
+            }
+          }
+          if (parents[last] < 0) continue;
+          final wall = [last];
+          while (wall.last != first) {
+            wall.add(parents[wall.last]);
+          }
+          wall.add(start);
+          final result = _validate(wall);
+          if (result.error != null) continue;
+          final gain =
+              _area2(wall) -
+              result.captured
+                  .map((index) => territories[index])
+                  .where((territory) => territory.player == active)
+                  .fold<int>(0, (area, territory) => area + territory.area2);
+          if (gain > bestGain) {
+            best = wall;
+            bestGain = gain;
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  List<int>? _findBotCycle(int start, int limit, {int budget = 500}) {
     final wall = [start];
     final used = {start};
     final old = territories.map((t) => t.wall).toList();
@@ -356,8 +480,11 @@ class Game {
     return search(start);
   }
 
-  void playBot(int level, Random random) {
+  void playBot(int level, Random random, {required int player}) {
     checkTurn();
+    if (active != player || placed != null || path.isNotEmpty) {
+      throw const GameRule('Сейчас не ход бота');
+    }
     final choices = Iterable<int>.generate(
       colors.length,
     ).where(available).toList()..shuffle(random);
@@ -378,25 +505,29 @@ class Game {
     }
     if (level > 0) {
       for (final p in choices.take(level == 1 ? 4 : 12)) {
+        List<int>? wall;
         colors[p] = turnColor;
-        final wall = findCycle(p, level == 1 ? 5 : 9);
-        colors[p] = 0;
+        try {
+          wall = _findBotCycle(p, level == 1 ? 5 : 9);
+        } finally {
+          colors[p] = 0;
+        }
         if (wall != null) {
           tap(p);
-          capture(wall);
+          capture(wall, grantBonus: false);
           return;
         }
       }
     }
     tap(choices.first);
     if (level == 0 && random.nextInt(3) == 0) {
-      final wall = findCycle(choices.first, 4, budget: 50);
+      final wall = _findBotCycle(choices.first, 4, budget: 50);
       if (wall != null) {
-        capture(wall);
+        capture(wall, grantBonus: false);
         return;
       }
     }
-    pass();
+    pass(automatic: false, grantBonus: false);
   }
 }
 

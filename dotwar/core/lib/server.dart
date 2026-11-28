@@ -164,6 +164,21 @@ class DotWarServer {
     return {'token': token, 'profile': _public(account, private: true)};
   }
 
+  // Called directly by the app's private on-device store. There is no HTTP
+  // route that can create a device identity on a remote server.
+  Future<Json> startDeviceSession(String name, String? previousId) async {
+    final id = previousId != null && _accounts.containsKey(previousId)
+        ? previousId
+        : _id(_accounts);
+    final account = _accounts.putIfAbsent(
+      id,
+      () => _account(id, id.toLowerCase(), '', '', '', '')..['name'] = name,
+    );
+    final session = _session(account);
+    await _save();
+    return session;
+  }
+
   Json _authenticated(String? token) {
     final session = token == null || token.length != 48
         ? null

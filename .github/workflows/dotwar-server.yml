@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [R-branch]
-    paths: ['.github/workflows/dotwar-server.yml']
+    paths: ['.github/workflows/dotwar-server.yml', 'dotwar/core/**', 'dotwar/native/**', 'main.cpp']
 permissions:
   contents: read
 jobs:

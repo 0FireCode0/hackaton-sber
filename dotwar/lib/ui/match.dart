@@ -114,7 +114,7 @@ class _MatchPageState extends State<MatchPage> {
   Future<void> _action(String action, [int? vertex]) async {
     if (_busy ||
         _game?.finished == true ||
-        _botTurn && !{'end', 'accept', 'decline'}.contains(action)) {
+        !_myTurn && !{'end', 'accept', 'decline'}.contains(action)) {
       return;
     }
     if (_online) {
@@ -139,8 +139,6 @@ class _MatchPageState extends State<MatchPage> {
       switch (action) {
         case 'tap':
           game.tap(vertex!);
-        case 'cancel':
-          game.cancel();
         case 'pass':
           game.pass();
         case 'end':
@@ -167,11 +165,19 @@ class _MatchPageState extends State<MatchPage> {
 
   void _scheduleBot() {
     _botTimer?.cancel();
-    if (!_botTurn || _game?.endRequestedBy != null) return;
+    final game = _game;
+    if (game == null || !_botTurn || game.endRequestedBy != null) return;
+    final turn = game.moves.length;
     _botTimer = Timer(const Duration(milliseconds: 360), () {
-      if (!mounted || !_botTurn) return;
+      if (!mounted ||
+          !_botTurn ||
+          _game != game ||
+          game.moves.length != turn ||
+          game.endRequestedBy != null) {
+        return;
+      }
       try {
-        _game!.playBot(widget.bot!, _random);
+        game.playBot(widget.bot!, _random, player: 1);
         setState(() {});
         _saveFinished();
         _scheduleBot();
@@ -241,6 +247,8 @@ class _MatchPageState extends State<MatchPage> {
     final scores = game.scores2;
     final offer = game.endRequestedBy;
     final canAnswer = offer != null && (!_online || offer != _seat);
+    final canPlay = _myTurn && !_busy && offer == null && !game.finished;
+    final preview = canPlay ? game.closablePath : null;
     final turnLabel = game.finished
         ? 'Партия завершена'
         : _botTurn
@@ -248,9 +256,163 @@ class _MatchPageState extends State<MatchPage> {
         : _online && _myTurn
         ? 'Ваш ход'
         : 'Ходит ${game.players[game.active]}';
+    final board = GameBoard(
+      game,
+      preview: preview,
+      onTap: canPlay ? (vertex) => _action('tap', vertex) : null,
+    );
+
+    Widget scoresPanel(bool desktop) {
+      Widget score(int i) => Panel(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+        child: Row(
+          children: [
+            Icon(Icons.circle, color: p.player(i), size: 10),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                game.players[i],
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              '${formatArea(scores[i])} кл²',
+              style: const TextStyle(fontWeight: FontWeight.w800),
+            ),
+          ],
+        ),
+      );
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (desktop)
+            for (var i = 0; i < game.players.length; i++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: score(i),
+              )
+          else
+            Row(
+              children: [
+                for (var i = 0; i < game.players.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 5),
+                  Expanded(child: score(i)),
+                ],
+              ],
+            ),
+          const SizedBox(height: 8),
+          EvaluationBar(game.evaluation),
+          const SizedBox(height: 8),
+          Text(
+            turnLabel,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17),
+          ),
+          if (game.bonusTurn && !game.finished && !_botTurn)
+            Text(
+              'Дополнительный ход',
+              style: TextStyle(color: p.red, fontWeight: FontWeight.w700),
+            ),
+          if (_networkError != null)
+            Text(
+              _networkError!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: p.muted, fontSize: 13),
+            ),
+        ],
+      );
+    }
+
+    Widget controls() => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (game.finished) ...[
+          title(
+            game.winners.length > 1
+                ? 'Ничья'
+                : 'Победил ${game.players[game.winners.single]}',
+            fontSize: 21,
+          ),
+          muted(context, game.finishReason ?? '', center: true, size: 13),
+          if (_room?['rated'] == true && _room?['delta'] != null)
+            Text(
+              'Рейтинг: ${(_room!['delta'] as List)[_seat]} MMR',
+              textAlign: TextAlign.center,
+            ),
+          const SizedBox(height: 8),
+          ActionButton(
+            'Разбор партии',
+            () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => ReportPage(game))),
+            icon: Icons.analytics_outlined,
+            height: 46,
+          ),
+        ] else if (offer != null) ...[
+          muted(
+            context,
+            '${game.players[offer]} предлагает завершить игру',
+            center: true,
+            size: 13,
+          ),
+          const SizedBox(height: 7),
+          if (canAnswer)
+            Row(
+              children: [
+                Expanded(
+                  child: ActionButton(
+                    'Отклонить',
+                    _busy ? null : () => _action('decline'),
+                    secondary: true,
+                    height: 44,
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: ActionButton(
+                    'Согласиться',
+                    _busy ? null : () => _action('accept'),
+                    height: 44,
+                  ),
+                ),
+              ],
+            ),
+        ] else ...[
+          Text(
+            preview != null
+                ? 'Контур готов. Нажмите на первую точку или передайте ход.'
+                : game.path.length > 1
+                ? 'Соедините соседние точки и вернитесь к началу.'
+                : game.placed != null
+                ? 'Можно перенести точку на другое свободное пересечение.'
+                : 'Поставьте точку или начните стену со своей точки.',
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: p.muted, fontSize: 13),
+          ),
+          const SizedBox(height: 7),
+          ActionButton(
+            'Передать ход',
+            canPlay &&
+                    (game.placed != null || preview != null || game.bonusTurn)
+                ? () => _action('pass')
+                : null,
+            height: 48,
+          ),
+        ],
+      ],
+    );
+
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.mode),
+        toolbarHeight: 48,
         actions: [
           if (!game.finished)
             IconButton(
@@ -260,181 +422,64 @@ class _MatchPageState extends State<MatchPage> {
             ),
         ],
       ),
-      body: PageBody(
-        fill: false,
-        maxWidth: 696,
-        children: [
-          Row(
-            children: [
-              for (var i = 0; i < game.players.length; i++)
-                Expanded(
+      body: SafeArea(
+        top: false,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final desktop = constraints.maxWidth >= 800;
+            if (desktop) {
+              return Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1200),
                   child: Padding(
-                    padding: EdgeInsets.only(
-                      right: i + 1 < game.players.length ? 8 : 0,
-                    ),
-                    child: Panel(
-                      padding: const EdgeInsets.all(10),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
+                    padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
+                    child: Row(
+                      children: [
+                        Expanded(child: Center(child: board)),
+                        const SizedBox(width: 22),
+                        SizedBox(
+                          width: 275,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              Icon(Icons.circle, color: p.player(i), size: 10),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  game.players[i],
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ),
+                              scoresPanel(true),
+                              const Spacer(),
+                              controls(),
                             ],
                           ),
-                          const SizedBox(height: 6),
-                          Text(
-                            '${formatArea(scores[i])} кл²',
-                            style: const TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
-            ],
-          ),
-          const SizedBox(height: 11),
-          EvaluationBar(game.evaluation),
-          const SizedBox(height: 14),
-          if (_networkError != null) ...[
-            muted(context, _networkError!, center: true),
-            const SizedBox(height: 8),
-          ],
-          Text(
-            turnLabel,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
-          ),
-          const SizedBox(height: 11),
-          Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxWidth: (MediaQuery.sizeOf(context).height - 280).clamp(
-                  235.0,
-                  640.0,
-                ),
-              ),
-              child: GameBoard(
-                game,
-                onTap: _myTurn && !_busy && offer == null && !game.finished
-                    ? (vertex) => _action('tap', vertex)
-                    : null,
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          if (game.finished) ...[
-            title(
-              game.winners.length > 1
-                  ? 'Ничья'
-                  : 'Победил ${game.players[game.winners.single]}',
-              fontSize: 23,
-            ),
-            const SizedBox(height: 8),
-            muted(context, game.finishReason ?? '', center: true),
-            if (_room?['rated'] == true && _room?['delta'] != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                'Рейтинг: ${(_room!['delta'] as List)[_seat]} MMR',
-                textAlign: TextAlign.center,
-              ),
-            ],
-            const SizedBox(height: 18),
-            ActionButton(
-              'Разбор партии',
-              () => Navigator.of(
-                context,
-              ).push(MaterialPageRoute<void>(builder: (_) => ReportPage(game))),
-              icon: Icons.analytics_outlined,
-            ),
-          ] else if (offer != null) ...[
-            muted(
-              context,
-              '${game.players[offer]} предлагает завершить игру',
-              center: true,
-            ),
-            const SizedBox(height: 12),
-            if (canAnswer)
-              Row(
+              );
+            }
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  scoresPanel(false),
                   Expanded(
-                    child: ActionButton(
-                      'Отклонить',
-                      _busy ? null : () => _action('decline'),
-                      secondary: true,
-                      height: 46,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Center(child: board),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: ActionButton(
-                      'Согласиться',
-                      _busy ? null : () => _action('accept'),
-                      height: 46,
-                    ),
-                  ),
+                  controls(),
                 ],
               ),
-          ] else ...[
-            muted(
-              context,
-              game.path.isEmpty
-                  ? 'Нажмите на свободное пересечение или свою точку'
-                  : game.path.length == 1
-                  ? 'Выберите соседнюю точку или передайте ход'
-                  : 'Замкните стену, вернувшись к первой точке',
-              center: true,
-            ),
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: ActionButton(
-                    'Отменить',
-                    _myTurn && !_busy && game.path.isNotEmpty
-                        ? () => _action('cancel')
-                        : null,
-                    icon: Icons.undo,
-                    secondary: true,
-                    height: 47,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: ActionButton(
-                    'Передать ход',
-                    _myTurn && !_busy && game.placed != null
-                        ? () => _action('pass')
-                        : null,
-                    height: 47,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ],
+            );
+          },
+        ),
       ),
     );
   }
 }
 
 class GameBoard extends StatelessWidget {
-  const GameBoard(this.game, {super.key, this.onTap});
+  const GameBoard(this.game, {super.key, this.onTap, this.preview});
+  final List<int>? preview;
   final Game game;
   final void Function(int index)? onTap;
   @override
@@ -467,7 +512,12 @@ class GameBoard extends StatelessWidget {
                       },
                 child: CustomPaint(
                   size: Size.square(edge),
-                  painter: _BoardPainter(game, Palette.of(context), inset),
+                  painter: _BoardPainter(
+                    game,
+                    Palette.of(context),
+                    inset,
+                    preview,
+                  ),
                 ),
               ),
             );
@@ -479,7 +529,8 @@ class GameBoard extends StatelessWidget {
 }
 
 class _BoardPainter extends CustomPainter {
-  _BoardPainter(this.game, this.p, this.inset);
+  _BoardPainter(this.game, this.p, this.inset, this.preview);
+  final List<int>? preview;
   final Game game;
   final Palette p;
   final double inset;
@@ -529,6 +580,18 @@ class _BoardPainter extends CustomPainter {
           Paint()..color = p.player(color - 1),
         );
       }
+    }
+    if (preview case final List<int> wall) {
+      final color = p.player(game.active);
+      final path = shape(wall)..close();
+      canvas.drawPath(path, Paint()..color = color.withValues(alpha: .12));
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = color.withValues(alpha: .65)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2,
+      );
     }
     if (game.path.isNotEmpty) {
       canvas.drawPath(

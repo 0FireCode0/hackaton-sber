@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,31 +9,38 @@ import 'package:path_provider/path_provider.dart';
 
 const defaultEndpoint = String.fromEnvironment(
   'DOTWAR_ENDPOINT',
-  defaultValue: '',
+  defaultValue: 'https://parlingmap.ru/dotwar/api',
 );
 
 class Session extends ChangeNotifier {
   final settings = <String, dynamic>{};
   late File _settingsFile;
   late DotWarServer _local;
+  late DotWarClient _device;
   late DotWarClient client;
+  DotWarClient? _remote;
   Json? profile;
   bool loading = true;
   String? startupError;
+  Timer? _connectionTimer;
+  Future<bool>? _connectionProbe;
+  Future<void> _writes = Future.value();
+  bool _disposed = false;
+
   bool get dark => settings['dark'] == true;
-  bool get online => client.endpoint != null;
-  String get endpoint => settings['endpoint'] as String? ?? defaultEndpoint;
+  bool get online =>
+      !loading && startupError == null && client.endpoint != null;
   String get label => profile?['name'] as String? ?? '';
-  bool get configured => endpoint.isNotEmpty;
-  bool get forceOffline => settings['offline'] == true;
   String get key => client.endpoint?.toString() ?? 'local';
+  Json get _tokens => object(settings['tokens'] ?? {});
 
   Future<void> initialize() async {
     try {
       final dir = await getApplicationSupportDirectory();
       _settingsFile = File('${dir.path}/dotwar-settings.json');
       _local = DotWarServer(file: File('${dir.path}/dotwar-local.json'));
-      client = DotWarClient.local(_local);
+      _device = DotWarClient.local(_local);
+      client = _device;
       try {
         if (await _settingsFile.exists()) {
           settings.addAll(
@@ -40,117 +48,164 @@ class Session extends ChangeNotifier {
           );
         }
       } on FormatException {
-        /* Rebuild default display preferences. */
+        /* Restore default preferences. */
       }
+      settings.remove('offline');
       await _local.load();
-      if (configured && !forceOffline) {
-        try {
-          await _connect(endpoint, restore: true);
-        } on ApiError {
-          await _restore();
-        }
-      } else {
-        await _restore();
+      final endpoint = Uri.tryParse(defaultEndpoint);
+      if (endpoint != null &&
+          endpoint.scheme == 'https' &&
+          endpoint.host.isNotEmpty) {
+        _remote = DotWarClient.network(endpoint);
+      }
+      if (!await connectOnline(interactive: true)) await _activateOffline();
+      if (!_disposed) {
+        _connectionTimer = Timer.periodic(
+          const Duration(seconds: 10),
+          (_) => unawaited(_refreshConnection()),
+        );
       }
     } catch (error) {
       startupError = 'Не удалось открыть локальные данные: $error';
     } finally {
       loading = false;
-      notifyListeners();
+      _notify();
     }
   }
 
-  Future<void> _restore() async {
-    final tokens = settings['tokens'] as Map? ?? {};
-    client.token = tokens[key] as String?;
-    profile = null;
-    if (client.token != null) {
-      try {
-        profile = object((await client.call('/profile'))['profile']);
-      } on ApiError catch (error) {
-        if (error.status != 401) rethrow;
-        client.token = null;
+  Future<Json?> _restore(DotWarClient target) async {
+    target.token = _tokens[target.endpoint?.toString() ?? 'local'] as String?;
+    if (target.token == null) return null;
+    try {
+      return object((await target.call('/profile'))['profile']);
+    } on ApiError catch (error) {
+      if (error.status != 401) rethrow;
+      target.token = null;
+      return null;
+    }
+  }
+
+  Future<void> _activateOffline() async {
+    var localProfile = await _restore(_device);
+    if (localProfile == null) {
+      final knownName = settings['lastOnlineName'] as String?;
+      final guest = await _local.startDeviceSession(
+        knownName == null || knownName.isEmpty ? 'Игрок 1' : knownName,
+        settings['deviceProfileId'] as String?,
+      );
+      _device.token = guest['token'] as String;
+      localProfile = object(guest['profile']);
+      final tokens = _tokens..['local'] = _device.token;
+      settings['tokens'] = tokens;
+      settings['deviceProfileId'] = localProfile['id'];
+      await _persist();
+    }
+    if (_disposed) return;
+    client = _device;
+    profile = localProfile;
+    _notify();
+  }
+
+  Future<bool> connectOnline({bool interactive = false}) async {
+    final remote = _remote;
+    if (remote == null || _disposed) return false;
+    if (client == remote) return true;
+    if (_connectionProbe case final Future<bool> pending) {
+      final result = await pending;
+      if (result || !interactive) return result;
+    }
+    final request = _probe(remote, interactive: interactive);
+    _connectionProbe = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_connectionProbe, request)) _connectionProbe = null;
+    }
+  }
+
+  Future<bool> _probe(DotWarClient remote, {required bool interactive}) async {
+    // Keep an offline player on their current screen if they have not signed
+    // in online yet. Online-only actions explicitly request a connection.
+    if (!interactive && _tokens[remote.endpoint.toString()] == null) {
+      return false;
+    }
+    try {
+      final health = await remote.call('/health');
+      if (health['service'] != 'DotWar' ||
+          health['protocol'] != 1 ||
+          health['lan'] == true) {
+        return false;
       }
+      final remoteProfile = await _restore(remote);
+      if (_disposed || !interactive && remoteProfile == null) return false;
+      client = remote;
+      profile = remoteProfile;
+      _rememberName();
+      _notify();
+      return true;
+    } on ApiError {
+      return false;
     }
   }
 
-  Future<void> _persist() async {
-    await _settingsFile.parent.create(recursive: true);
-    await _settingsFile.writeAsString(jsonEncode(settings), flush: true);
+  Future<void> _refreshConnection() async {
+    if (_disposed || loading) return;
+    try {
+      final remote = _remote;
+      if (remote == null) return;
+      if (client == remote) {
+        try {
+          await remote.call('/health');
+        } on ApiError {
+          if (!_disposed && client == remote) await _activateOffline();
+        }
+      } else {
+        await connectOnline();
+      }
+    } on FileSystemException {
+      // A failed write shouldn't interrupt a game or strand the current page.
+    }
+  }
+
+  void _rememberName() {
+    if (client.endpoint != null && label.isNotEmpty) {
+      settings['lastOnlineName'] = label;
+    }
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _persist() {
+    final snapshot = jsonEncode(settings);
+    final save = _writes.then((_) async {
+      await _settingsFile.parent.create(recursive: true);
+      final pending = File('${_settingsFile.path}.tmp');
+      await pending.writeAsString(snapshot, flush: true);
+      await pending.rename(_settingsFile.path);
+    });
+    _writes = save.catchError((Object _) {});
+    return save;
   }
 
   Future<void> toggleTheme() async {
     settings['dark'] = !dark;
-    notifyListeners();
+    _notify();
     await _persist();
-  }
-
-  Uri _verifiedEndpoint(String text) {
-    final uri = Uri.tryParse(text.trim());
-    if (uri == null ||
-        uri.scheme != 'https' ||
-        uri.host.isEmpty ||
-        uri.query.isNotEmpty ||
-        uri.fragment.isNotEmpty ||
-        uri.userInfo.isNotEmpty) {
-      throw const ApiError('Укажите HTTPS-адрес сервера');
-    }
-    return uri;
-  }
-
-  Future<void> _connect(String text, {bool restore = false}) async {
-    final next = DotWarClient.network(_verifiedEndpoint(text));
-    try {
-      final health = await next.call('/health');
-      if (health['service'] != 'DotWar' ||
-          health['protocol'] != 1 ||
-          health['lan'] == true) {
-        throw const ApiError('Этот сервер не поддерживает онлайн-игру DotWar');
-      }
-    } catch (_) {
-      next.close();
-      rethrow;
-    }
-    final previous = client;
-    final previousProfile = profile;
-    client = next;
-    try {
-      await _restore();
-    } catch (_) {
-      client = previous;
-      profile = previousProfile;
-      next.close();
-      rethrow;
-    }
-    previous.close();
-    if (!restore) {
-      settings['endpoint'] = text.trim();
-      settings['offline'] = false;
-      await _persist();
-      notifyListeners();
-    }
-  }
-
-  Future<void> enableOnline(String text) => _connect(text);
-
-  Future<void> offline() async {
-    client.close();
-    client = DotWarClient.local(_local);
-    settings['offline'] = true;
-    await _restore();
-    await _persist();
-    notifyListeners();
   }
 
   Future<String?> authenticate(String route, Json data) async {
-    final credentials = await client.call(route, data);
-    client.token = credentials['token'] as String;
-    profile = object(credentials['profile']);
-    final tokens = object(settings['tokens'] ?? {});
-    tokens[key] = client.token;
+    final target = client;
+    final credentials = await target.call(route, data);
+    target.token = credentials['token'] as String;
+    final tokens = _tokens
+      ..[target.endpoint?.toString() ?? 'local'] = target.token;
     settings['tokens'] = tokens;
+    if (client == target) profile = object(credentials['profile']);
+    _rememberName();
     await _persist();
-    notifyListeners();
+    _notify();
     return credentials['recovery'] as String?;
   }
 
@@ -159,32 +214,59 @@ class Session extends ChangeNotifier {
     String avatar,
     bool allowInvites,
   ) async {
-    final response = await client.call('/profile/save', {
+    final target = client;
+    final response = await target.call('/profile/save', {
       'name': name,
       'avatar': avatar,
       'allowInvites': allowInvites,
     });
+    if (client != target) return;
     profile = object(response['profile']);
-    notifyListeners();
+    _rememberName();
+    await _persist();
+    _notify();
   }
 
   Future<void> refreshProfile() async {
-    profile = object((await client.call('/profile'))['profile']);
-    notifyListeners();
+    final target = client;
+    final response = await target.call('/profile');
+    if (client == target) {
+      profile = object(response['profile']);
+      _notify();
+    }
+  }
+
+  Future<void> recordLocalGame(Json data) async {
+    final target = client;
+    try {
+      await target.call('/history/local', data);
+    } on ApiError catch (error) {
+      if (target.endpoint == null || error.status < 500) rethrow;
+      if (client == target) await _activateOffline();
+      await _device.call('/history/local', data);
+    }
   }
 
   Future<void> logout() async {
+    final target = client;
     try {
-      await client.call('/logout');
+      if (target.token != null) await target.call('/logout');
     } on ApiError {
-      /* Clear the local session even if offline. */
+      /* Clear the local session even without a network. */
     }
-    final tokens = object(settings['tokens'] ?? {});
-    tokens.remove(key);
+    final tokens = _tokens..remove(target.endpoint?.toString() ?? 'local');
     settings['tokens'] = tokens;
-    client.token = null;
-    profile = null;
+    target.token = null;
+    if (client == target) profile = null;
     await _persist();
-    notifyListeners();
+    _notify();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _connectionTimer?.cancel();
+    _remote?.close();
+    super.dispose();
   }
 }

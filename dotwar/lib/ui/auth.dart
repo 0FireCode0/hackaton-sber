@@ -112,8 +112,11 @@ class _AuthPageState extends State<AuthPage> {
     final p = Palette.of(context);
     final register = _mode == AuthMode.register,
         recover = _mode == AuthMode.recover;
+    final compact = MediaQuery.sizeOf(context).height < 720;
     return Scaffold(
       body: PageBody(
+        desktopAside: const BrandShowcase(),
+        bottom: compact ? 8 : 20,
         top: headerInset(context),
         children: [
           Brand(
@@ -124,13 +127,13 @@ class _AuthPageState extends State<AuthPage> {
               widget.session.toggleTheme,
             ),
           ),
-          const SizedBox(height: 68),
+          SizedBox(height: compact ? 22 : 68),
           title(switch (_mode) {
             AuthMode.login => 'Вход',
             AuthMode.register => 'Регистрация',
             AuthMode.recover => 'Восстановление',
           }),
-          const SizedBox(height: 43),
+          SizedBox(height: compact ? 16 : 43),
           AutofillGroup(
             child: Column(
               children: [
@@ -142,7 +145,7 @@ class _AuthPageState extends State<AuthPage> {
                       : Icons.mail_outline_rounded,
                 ),
                 if (register) ...[
-                  const SizedBox(height: 16),
+                  SizedBox(height: compact ? 9 : 16),
                   Field(
                     _email,
                     'Почта',
@@ -151,10 +154,10 @@ class _AuthPageState extends State<AuthPage> {
                   ),
                 ],
                 if (recover) ...[
-                  const SizedBox(height: 16),
+                  SizedBox(height: compact ? 9 : 16),
                   Field(_code, 'Код восстановления', Icons.key_rounded),
                 ],
-                const SizedBox(height: 16),
+                SizedBox(height: compact ? 9 : 16),
                 Field(
                   _password,
                   recover ? 'Новый пароль' : 'Пароль',
@@ -163,7 +166,7 @@ class _AuthPageState extends State<AuthPage> {
                   onSubmit: register ? null : _submit,
                 ),
                 if (register) ...[
-                  const SizedBox(height: 16),
+                  SizedBox(height: compact ? 9 : 16),
                   Field(
                     _repeat,
                     'Повторите пароль',
@@ -175,7 +178,13 @@ class _AuthPageState extends State<AuthPage> {
               ],
             ),
           ),
-          SizedBox(height: register || recover ? 32 : 45),
+          SizedBox(
+            height: compact
+                ? 14
+                : register || recover
+                ? 32
+                : 45,
+          ),
           ActionButton(
             _busy
                 ? 'Подождите…'
@@ -198,7 +207,7 @@ class _AuthPageState extends State<AuthPage> {
             ),
           ],
           const Spacer(),
-          const SizedBox(height: 32),
+          SizedBox(height: compact ? 8 : 32),
           const Divider(height: 1),
           const SizedBox(height: 12),
           Row(
@@ -308,11 +317,14 @@ class _ProfileFormState extends State<ProfileForm> {
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(context);
+    final compact = MediaQuery.sizeOf(context).height < 720;
     return Scaffold(
       appBar: widget.setup
           ? null
           : AppBar(title: const Text('Редактирование профиля')),
       body: PageBody(
+        desktopAside: widget.setup ? const BrandShowcase() : null,
+        bottom: compact ? 8 : 20,
         top: widget.setup ? headerInset(context) : 12,
         children: [
           if (widget.setup) ...[
@@ -324,17 +336,17 @@ class _ProfileFormState extends State<ProfileForm> {
                 widget.session.toggleTheme,
               ),
             ),
-            const SizedBox(height: 58),
+            SizedBox(height: compact ? 20 : 58),
             title('Настройка профиля', fontSize: 27),
             const SizedBox(height: 8),
             muted(context, 'Заполните данные один раз', center: true, size: 16),
-            const SizedBox(height: 27),
+            SizedBox(height: compact ? 14 : 27),
           ],
           Center(
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                Avatar(value: _avatar, size: 136),
+                Avatar(value: _avatar, size: compact ? 94 : 136),
                 Positioned(
                   right: -3,
                   bottom: 0,
@@ -358,7 +370,7 @@ class _ProfileFormState extends State<ProfileForm> {
               ],
             ),
           ),
-          const SizedBox(height: 27),
+          SizedBox(height: compact ? 14 : 27),
           Field(
             _name,
             'Никнейм',
@@ -375,7 +387,7 @@ class _ProfileFormState extends State<ProfileForm> {
               ),
             ),
           ),
-          const SizedBox(height: 31),
+          SizedBox(height: compact ? 15 : 31),
           const Text(
             'Общение в игре',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
@@ -413,7 +425,7 @@ class _ProfileFormState extends State<ProfileForm> {
             ),
           ),
           const Spacer(),
-          const SizedBox(height: 25),
+          SizedBox(height: compact ? 10 : 25),
           ActionButton(
             _busy
                 ? 'Сохраняем…'

@@ -33,66 +33,72 @@ class HomePage extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: PageBody(
-      top: headerInset(context),
-      children: [
-        Brand(
-          action: RoundAction(
-            Icons.settings_outlined,
-            'Настройки',
-            () => pushPage(context, SettingsPage(session)),
+  Widget build(BuildContext context) {
+    final desktop = MediaQuery.sizeOf(context).width >= 800;
+    final compact = MediaQuery.sizeOf(context).height < 700;
+    return Scaffold(
+      body: PageBody(
+        desktopAside: const BrandShowcase(),
+        top: headerInset(context),
+        children: [
+          Brand(
+            action: RoundAction(
+              Icons.settings_outlined,
+              'Настройки',
+              () => pushPage(context, SettingsPage(session)),
+            ),
           ),
-        ),
-        const Spacer(flex: 3),
-        const SizedBox(height: 32),
-        const Center(child: Mark(size: 96)),
-        const SizedBox(height: 44),
-        title('Твой ход.\nТвоя территория.', fontSize: 30),
-        const SizedBox(height: 16),
-        muted(
-          context,
-          'Захватывайте территории\nи играйте с друзьями',
-          center: true,
-          size: 16,
-        ),
-        const Spacer(flex: 4),
-        const SizedBox(height: 28),
-        ActionButton(
-          'Играть',
-          () => _modes(context),
-          icon: Icons.play_arrow_rounded,
-          height: 63,
-        ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              flex: 56,
-              child: ActionButton(
-                'Рейтинговая\nтаблица',
-                () => pushPage(context, RankingPage(session)),
-                icon: Icons.emoji_events_outlined,
-                secondary: true,
-                height: 61,
-              ),
+          const Spacer(flex: 3),
+          if (!desktop) ...[
+            Center(child: Mark(size: compact ? 73 : 96)),
+            SizedBox(height: compact ? 23 : 44),
+            title('Твой ход.\nТвоя территория.', fontSize: compact ? 27 : 30),
+            const SizedBox(height: 12),
+            muted(
+              context,
+              'Захватывайте территории\nи играйте с друзьями',
+              center: true,
+              size: 16,
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              flex: 44,
-              child: ActionButton(
-                'Профиль',
-                () => pushPage(context, ProfilePage(session)),
-                icon: Icons.person_outline_rounded,
-                secondary: true,
-                height: 61,
-              ),
-            ),
+            const Spacer(flex: 4),
           ],
-        ),
-      ],
-    ),
-  );
+          ActionButton(
+            'Играть',
+            () => _modes(context),
+            icon: Icons.play_arrow_rounded,
+            height: compact ? 52 : 63,
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                flex: 56,
+                child: ActionButton(
+                  'Рейтинговая\nтаблица',
+                  () => pushPage(context, RankingPage(session)),
+                  icon: Icons.emoji_events_outlined,
+                  secondary: true,
+                  height: compact ? 52 : 61,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 44,
+                child: ActionButton(
+                  'Профиль',
+                  () => pushPage(context, ProfilePage(session)),
+                  icon: Icons.person_outline_rounded,
+                  secondary: true,
+                  height: compact ? 52 : 61,
+                ),
+              ),
+            ],
+          ),
+          if (desktop) const Spacer(flex: 3),
+        ],
+      ),
+    );
+  }
 }
 
 class ModesSheet extends StatelessWidget {
@@ -221,47 +227,6 @@ class SettingsPage extends StatelessWidget {
               onChanged: (_) => session.toggleTheme(),
             ),
           ),
-          const SizedBox(height: 14),
-          Panel(
-            onTap: () async {
-              await endpointDialog(context, session);
-              if (context.mounted && session.profile == null) {
-                Navigator.popUntil(context, (route) => route.isFirst);
-              }
-            },
-            child: Row(
-              children: [
-                const Icon(Icons.cloud_outlined),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Сервер онлайн-игры',
-                        style: TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                      muted(
-                        context,
-                        session.online ? session.endpoint : 'Автономный режим',
-                        size: 13,
-                      ),
-                    ],
-                  ),
-                ),
-                const Icon(Icons.chevron_right),
-              ],
-            ),
-          ),
-          if (session.online) ...[
-            const SizedBox(height: 12),
-            ActionButton('Работать автономно', () async {
-              await session.offline();
-              if (context.mounted && session.profile == null) {
-                Navigator.popUntil(context, (route) => route.isFirst);
-              }
-            }, secondary: true),
-          ],
           const SizedBox(height: 23),
           ActionButton(
             'Выйти из аккаунта',
@@ -554,41 +519,6 @@ class HistoryPage extends StatelessWidget {
 class FriendsPage extends StatelessWidget {
   const FriendsPage(this.session, {super.key});
   final Session session;
-  Future<void> _request(BuildContext context, VoidCallback reload) async {
-    final field = TextEditingController();
-    final id = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Добавить друга'),
-        content: Field(
-          field,
-          'ID пользователя',
-          Icons.person_add_alt_1_outlined,
-          maxLength: 8,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, field.text),
-            child: const Text('Отправить'),
-          ),
-        ],
-      ),
-    );
-    field.dispose();
-    if (!context.mounted || id == null) return;
-    await _call(
-      context,
-      '/friends/request',
-      {'id': id},
-      reload,
-      'Запрос отправлен',
-    );
-  }
-
   Future<void> _call(
     BuildContext context,
     String route,
@@ -664,118 +594,198 @@ class FriendsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Друзья')),
-    body: _LoadList(() => session.client.call('/friends'), (
-      context,
-      data,
-      reload,
-    ) {
-      final friends = (data['friends'] as List).map(object),
-          pending = (data['pending'] as List).map(object),
-          invites = (data['invites'] as List).map(object);
-      Widget group(String text) => Padding(
-        padding: const EdgeInsets.only(top: 24, bottom: 9),
-        child: Text(
-          text,
-          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-        ),
-      );
-      return [
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: ActionButton(
-                'Добавить по ID',
-                session.online ? () => _request(context, reload) : null,
-                icon: Icons.person_add_alt_1_outlined,
+    body: _LoadList(
+      () async {
+        try {
+          return await session.client.call('/friends');
+        } on ApiError catch (error) {
+          return {
+            'friends': [],
+            'pending': [],
+            'invites': [],
+            'notice': error.message,
+          };
+        }
+      },
+      (context, data, reload) {
+        final friends = (data['friends'] as List).map(object),
+            pending = (data['pending'] as List).map(object),
+            invites = (data['invites'] as List).map(object);
+        Widget group(String text) => Padding(
+          padding: const EdgeInsets.only(top: 24, bottom: 9),
+          child: Text(
+            text,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          ),
+        );
+        return [
+          const SizedBox(height: 10),
+          _FriendIdForm(session, reload),
+          if (data['notice'] case final String notice) ...[
+            const SizedBox(height: 8),
+            muted(context, notice),
+          ],
+          if (invites.isNotEmpty) group('Приглашения в игру'),
+          for (final invite in invites) ...[
+            Panel(
+              child: Row(
+                children: [
+                  Expanded(child: Text('${invite['name']} приглашает в игру')),
+                  IconButton(
+                    tooltip: 'Принять',
+                    onPressed: () =>
+                        _play(context, reload, id: invite['room'] as String),
+                    icon: const Icon(Icons.check),
+                  ),
+                  IconButton(
+                    tooltip: 'Отклонить',
+                    onPressed: () => _call(context, '/friends/invite/decline', {
+                      'room': invite['room'],
+                    }, reload),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
               ),
             ),
-            IconButton(
-              tooltip: 'Обновить',
-              onPressed: reload,
-              icon: const Icon(Icons.refresh),
-            ),
+            const SizedBox(height: 8),
           ],
-        ),
-        if (!session.online) ...[
-          const SizedBox(height: 10),
-          muted(context, 'Добавление друзей доступно после входа на сервер.'),
-        ],
-        if (invites.isNotEmpty) group('Приглашения в игру'),
-        for (final invite in invites) ...[
-          Panel(
-            child: Row(
-              children: [
-                Expanded(child: Text('${invite['name']} приглашает в игру')),
-                IconButton(
-                  tooltip: 'Принять',
-                  onPressed: () =>
-                      _play(context, reload, id: invite['room'] as String),
-                  icon: const Icon(Icons.check),
-                ),
-                IconButton(
-                  tooltip: 'Отклонить',
-                  onPressed: () => _call(context, '/friends/invite/decline', {
-                    'room': invite['room'],
-                  }, reload),
-                  icon: const Icon(Icons.close),
-                ),
-              ],
+          if (pending.isNotEmpty) group('Запросы в друзья'),
+          for (final player in pending) ...[
+            Panel(
+              child: Row(
+                children: [
+                  Avatar(value: player['avatar'] as String? ?? ''),
+                  const SizedBox(width: 9),
+                  Expanded(child: Text('${player['name']}')),
+                  for (final accept in [true, false])
+                    IconButton(
+                      tooltip: accept ? 'Принять' : 'Отклонить',
+                      onPressed: () => _call(context, '/friends/answer', {
+                        'id': player['id'],
+                        'accept': accept,
+                      }, reload),
+                      icon: Icon(accept ? Icons.check : Icons.close),
+                    ),
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
-        ],
-        if (pending.isNotEmpty) group('Запросы в друзья'),
-        for (final player in pending) ...[
-          Panel(
-            child: Row(
-              children: [
-                Avatar(value: player['avatar'] as String? ?? ''),
-                const SizedBox(width: 9),
-                Expanded(child: Text('${player['name']}')),
-                for (final accept in [true, false])
+            const SizedBox(height: 8),
+          ],
+          group('Ваши друзья'),
+          if (friends.isEmpty) muted(context, 'Список друзей пока пуст.'),
+          for (final friend in friends) ...[
+            Panel(
+              child: Row(
+                children: [
+                  Avatar(value: friend['avatar'] as String? ?? ''),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${friend['name']}'),
+                        muted(context, 'ID ${friend['id']}', size: 12),
+                      ],
+                    ),
+                  ),
                   IconButton(
-                    tooltip: accept ? 'Принять' : 'Отклонить',
-                    onPressed: () => _call(context, '/friends/answer', {
-                      'id': player['id'],
-                      'accept': accept,
-                    }, reload),
-                    icon: Icon(accept ? Icons.check : Icons.close),
+                    tooltip: 'Пригласить в игру',
+                    onPressed: () =>
+                        _play(context, reload, friend: friend['id'] as String),
+                    icon: const Icon(Icons.sports_esports_outlined),
                   ),
-              ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ];
+      },
+    ),
+  );
+}
+
+class _FriendIdForm extends StatefulWidget {
+  const _FriendIdForm(this.session, this.reload);
+
+  final Session session;
+  final VoidCallback reload;
+
+  @override
+  State<_FriendIdForm> createState() => _FriendIdFormState();
+}
+
+class _FriendIdFormState extends State<_FriendIdForm> {
+  final _id = TextEditingController();
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _id.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    if (_busy) return;
+    final id = _id.text.trim().toUpperCase();
+    if (!RegExp(r'^[A-Z0-9]{8}$').hasMatch(id)) {
+      toast(context, 'Введите ID из восьми букв или цифр');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      if (!await widget.session.connectOnline(interactive: true)) {
+        if (mounted) {
+          toast(context, 'Для отправки запроса нужно подключение к интернету');
+        }
+        return;
+      }
+      if (!mounted) return;
+      if (widget.session.profile == null) {
+        Navigator.popUntil(context, (route) => route.isFirst);
+        toast(context, 'Войдите, чтобы добавить друга');
+        return;
+      }
+      await widget.session.client.call('/friends/request', {'id': id});
+      if (mounted) {
+        _id.clear();
+        toast(context, 'Запрос отправлен');
+        widget.reload();
+      }
+    } catch (error) {
+      if (mounted) toast(context, error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Field(
+        _id,
+        'ID пользователя',
+        Icons.person_add_alt_1_outlined,
+        maxLength: 8,
+        onSubmit: _send,
+      ),
+      const SizedBox(height: 8),
+      Row(
+        children: [
+          Expanded(
+            child: ActionButton(
+              _busy ? 'Отправляем…' : 'Добавить по ID',
+              _busy ? null : _send,
             ),
           ),
-          const SizedBox(height: 8),
-        ],
-        group('Ваши друзья'),
-        if (friends.isEmpty) muted(context, 'Список друзей пока пуст.'),
-        for (final friend in friends) ...[
-          Panel(
-            child: Row(
-              children: [
-                Avatar(value: friend['avatar'] as String? ?? ''),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('${friend['name']}'),
-                      muted(context, 'ID ${friend['id']}', size: 12),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Пригласить в игру',
-                  onPressed: () =>
-                      _play(context, reload, friend: friend['id'] as String),
-                  icon: const Icon(Icons.sports_esports_outlined),
-                ),
-              ],
-            ),
+          IconButton(
+            tooltip: 'Обновить',
+            icon: const Icon(Icons.refresh),
+            onPressed: widget.reload,
           ),
-          const SizedBox(height: 8),
         ],
-      ];
-    }),
+      ),
+    ],
   );
 }
