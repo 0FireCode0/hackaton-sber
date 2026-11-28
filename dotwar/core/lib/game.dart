@@ -2,6 +2,8 @@ import 'dart:math';
 
 import 'package:dotwar_geometry/dotwar_geometry.dart';
 
+typedef _ValidatedWall = ({List<int> wall, List<int> captured});
+
 class GameRule implements Exception {
   const GameRule(this.message);
   final String message;
@@ -345,20 +347,24 @@ class Game {
     placed = null;
   }
 
-  List<int>? get closablePath =>
-      path.length >= 3 &&
-          adjacent(path.last, path.first) &&
-          _validate(path).error == null
-      ? List.of(path)
-      : null;
+  _ValidatedWall? _checkDraftWall() {
+    if (path.length < 3 || !adjacent(path.last, path.first)) return null;
+    final result = _validate(path);
+    return result.error == null
+        ? (wall: List.of(path), captured: result.captured)
+        : null;
+  }
+
+  List<int>? get closablePath => _checkDraftWall()?.wall;
 
   void pass({bool automatic = true, bool grantBonus = true}) {
     checkTurn();
     final p = placed;
-    final wall =
-        closablePath ?? (automatic && p != null ? findNewCycle(p) : null);
-    if (wall != null) {
-      capture(wall, grantBonus: grantBonus);
+    final capture =
+        _checkDraftWall() ??
+        (automatic && p != null ? _findNewCycle(p)?.capture : null);
+    if (capture != null) {
+      _commitCapture(capture, grantBonus: grantBonus);
       return;
     }
     if (p == null) {
@@ -394,16 +400,23 @@ class Game {
     checkTurn();
     final bounding = _validate(wall);
     if (bounding.error case final String error) throw GameRule(error);
-    final territory = Territory(active, wall, _area2(wall));
-    final gained = _captureGain(territory.area2, bounding.captured);
-    final taken = _applyCapture(territory, bounding.captured);
+    _commitCapture((
+      wall: wall,
+      captured: bounding.captured,
+    ), grantBonus: grantBonus);
+  }
+
+  void _commitCapture(_ValidatedWall capture, {required bool grantBonus}) {
+    final territory = Territory(active, capture.wall, _area2(capture.wall));
+    final gained = _captureGain(territory.area2, capture.captured);
+    final taken = _applyCapture(territory, capture.captured);
     record(
       'Захват',
       gained >= 6 || taken >= 2 ? 'Замечательный ход' : 'Хороший ход',
       gained,
       placed,
       taken: taken,
-      capture: (territory: territory, removed: bounding.captured),
+      capture: (territory: territory, removed: capture.captured),
     );
     // A capture during the bonus still counts, but cannot start another bonus.
     complete(extra: grantBonus && !bonusTurn);
@@ -524,11 +537,11 @@ class Game {
     turnDeadline = null;
   }
 
-  List<int>? findNewCycle(int start) => _findNewCycle(start)?.wall;
+  List<int>? findNewCycle(int start) => _findNewCycle(start)?.capture.wall;
 
   // Removing the new point reduces cycle search to paths between pairs of
   // its neighbors. BFS finds long, sparse contours without a depth limit.
-  ({List<int> wall, int gain, int taken})? _findNewCycle(
+  ({_ValidatedWall capture, int gain, int taken})? _findNewCycle(
     int start, {
     bool scoreTaken = false,
   }) {
@@ -542,7 +555,7 @@ class Game {
     final around = edges(start);
     if (around.length < 2) return null;
     final oldWalls = territories.map((t) => t.wall).toList();
-    ({List<int> wall, int gain, int taken})? best;
+    ({_ValidatedWall capture, int gain, int taken})? best;
     final parents = List<int>.filled(colors.length, -1);
     final queue = <int>[];
     bool diagonal(int a, int b) => x(a) != x(b) && y(a) != y(b);
@@ -574,9 +587,15 @@ class Game {
           }
           if (parents[last] < 0) continue;
           final wall = [last];
+          var hasDiagonal = diagonal(start, first) || diagonal(start, last);
           while (wall.last != first) {
-            wall.add(parents[wall.last]);
+            final previous = parents[wall.last];
+            hasDiagonal = hasDiagonal || diagonal(wall.last, previous);
+            wall.add(previous);
           }
+          // With the same neighbor order, an orthogonal path selected by the
+          // diagonal search has already been checked in the first pass.
+          if (diagonalAllowed && !hasDiagonal) continue;
           wall.add(start);
           final result = validateBoundary(size, colors, oldWalls, wall);
           if (result.error != null) continue;
@@ -586,7 +605,11 @@ class Game {
           if (best == null ||
               gain > best.gain ||
               (gain == best.gain && taken > best.taken)) {
-            best = (wall: wall, gain: gain, taken: taken);
+            best = (
+              capture: (wall: wall, captured: result.captured),
+              gain: gain,
+              taken: taken,
+            );
           }
         }
       }
@@ -594,27 +617,36 @@ class Game {
     return best;
   }
 
-  List<int>? _findBotCycle(int start, int limit, {int budget = 500}) {
+  _ValidatedWall? _findBotCycle(
+    int start,
+    int limit,
+    bool Function(int, int) canUseEdge, {
+    int budget = 500,
+  }) {
     final wall = [start];
     final used = {start};
     final old = territories.map((t) => t.wall).toList();
-    List<int>? search(int at) {
+    bool crossesWall(int a, int b) => Iterable<int>.generate(
+      wall.length - 1,
+    ).any((i) => crosses(a, b, wall[i], wall[i + 1]));
+    _ValidatedWall? search(int at) {
       if (--budget < 0) return null;
       if (wall.length >= 3 &&
           adjacent(at, start) &&
-          edgeFree(at, start) &&
-          validateBoundary(size, colors, old, wall).error == null)
-        return List.of(wall);
+          canUseEdge(at, start) &&
+          !crossesWall(at, start)) {
+        final result = validateBoundary(size, colors, old, wall);
+        if (result.error == null) {
+          return (wall: List.of(wall), captured: result.captured);
+        }
+      }
       if (wall.length >= limit) return null;
       for (final next in neighbors(at)) {
         if (colors[next] != turnColor ||
             used.contains(next) ||
-            !edgeFree(at, next))
+            !canUseEdge(at, next))
           continue;
-        if (Iterable<int>.generate(
-          wall.length - 1,
-        ).any((i) => crosses(at, next, wall[i], wall[i + 1])))
-          continue;
+        if (crossesWall(at, next)) continue;
         wall.add(next);
         used.add(next);
         final result = search(next);
@@ -645,6 +677,13 @@ class Game {
       complete(extra: false);
       return;
     }
+    final edgeAvailability = <int, bool>{};
+    bool canUseEdge(int a, int b) {
+      if (territories.isEmpty) return true;
+      final key = min<int>(a, b) * colors.length + max<int>(a, b);
+      return edgeAvailability.putIfAbsent(key, () => edgeFree(a, b));
+    }
+
     if (level > 0) {
       double value(int p) =>
           neighbors(p).fold(
@@ -657,7 +696,7 @@ class Game {
       choices.sort((a, b) => values[b]!.compareTo(values[a]!));
       // Medium stops at the first short contour; hard ranks the best legal
       // contour found for each of its candidate placements.
-      List<int>? bestWall;
+      _ValidatedWall? bestWall;
       int? bestPoint;
       var bestGain = 0;
       var bestTaken = 0;
@@ -665,7 +704,7 @@ class Game {
         colors[p] = turnColor;
         try {
           if (level == 1) {
-            final wall = _findBotCycle(p, 5);
+            final wall = _findBotCycle(p, 5, canUseEdge);
             if (wall == null) continue;
             bestPoint = p;
             bestWall = wall;
@@ -677,7 +716,7 @@ class Game {
                   (candidate.gain == bestGain &&
                       candidate.taken > bestTaken))) {
             bestPoint = p;
-            bestWall = candidate.wall;
+            bestWall = candidate.capture;
             bestGain = candidate.gain;
             bestTaken = candidate.taken;
           }
@@ -687,15 +726,15 @@ class Game {
       }
       if (bestWall != null) {
         tap(bestPoint!);
-        capture(bestWall, grantBonus: grantBonus);
+        _commitCapture(bestWall, grantBonus: grantBonus);
         return;
       }
     }
     tap(choices.first);
     if (level == 0 && random.nextInt(3) == 0) {
-      final wall = _findBotCycle(choices.first, 4, budget: 50);
+      final wall = _findBotCycle(choices.first, 4, canUseEdge, budget: 50);
       if (wall != null) {
-        capture(wall, grantBonus: grantBonus);
+        _commitCapture(wall, grantBonus: grantBonus);
         return;
       }
     }

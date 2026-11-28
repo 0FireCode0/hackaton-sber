@@ -190,8 +190,20 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Передать ход'));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(game.scores2, [0, 10]);
-    expect(game.active, 0);
+    final board = find.byType(GameBoard);
+    for (
+      var i = 0;
+      i < 50 && tester.widget<GameBoard>(board).game.active == 1;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump();
+    }
+    final next = tester.widget<GameBoard>(board).game;
+    expect(next.scores2, [0, 10]);
+    expect(next.active, 0);
   });
 
   testWidgets('demo replay preserves moves and saves to its own account', (

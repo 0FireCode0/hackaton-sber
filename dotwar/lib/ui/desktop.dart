@@ -5,9 +5,18 @@ import 'package:flutter/material.dart';
 import 'design.dart';
 
 const desktopBreakpoint = 860.0;
+const tabletBreakpoint = 600.0;
 
-bool isDesktopLayout(BuildContext context) =>
-    MediaQuery.sizeOf(context).width >= desktopBreakpoint;
+bool isDesktopLayout(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return size.width >= desktopBreakpoint ||
+      size.shortestSide >= tabletBreakpoint;
+}
+
+bool isPortraitTabletLayout(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return size.width >= tabletBreakpoint && size.height >= size.width;
+}
 
 class DesktopBody extends StatelessWidget {
   const DesktopBody({
@@ -23,8 +32,14 @@ class DesktopBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final horizontalPadding = isPortraitTabletLayout(context) ? 24.0 : 32.0;
     final content = Padding(
-      padding: const EdgeInsets.fromLTRB(32, 24, 32, 28),
+      padding: EdgeInsets.fromLTRB(
+        horizontalPadding,
+        24,
+        horizontalPadding,
+        28,
+      ),
       child: child,
     );
     return SafeArea(
@@ -56,10 +71,10 @@ class DesktopCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: p.dark ? const Color(0xff222020) : const Color(0xfffffdfa),
-        border: Border.all(color: p.line),
+    return Material(
+      color: p.dark ? const Color(0xff222020) : const Color(0xfffffdfa),
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: p.line),
         borderRadius: BorderRadius.circular(20),
       ),
       child: Padding(
@@ -109,14 +124,19 @@ class DesktopColumns extends StatelessWidget {
   final int primaryFlex, secondaryFlex;
 
   @override
-  Widget build(BuildContext context) => Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Expanded(flex: primaryFlex, child: primary),
-      const SizedBox(width: 20),
-      Expanded(flex: secondaryFlex, child: secondary),
-    ],
-  );
+  Widget build(BuildContext context) {
+    if (isPortraitTabletLayout(context)) {
+      return desktopStack([primary, const SizedBox(height: 20), secondary]);
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(flex: primaryFlex, child: primary),
+        const SizedBox(width: 20),
+        Expanded(flex: secondaryFlex, child: secondary),
+      ],
+    );
+  }
 }
 
 Widget desktopStack(List<Widget> children) => Column(
@@ -142,7 +162,9 @@ class DesktopEntry extends StatelessWidget {
         child: Center(
           child: showcase
               ? DesktopColumns(
-                  primary: const TerritoryBanner(stacked: true),
+                  primary: TerritoryBanner(
+                    stacked: !isPortraitTabletLayout(context),
+                  ),
                   secondary: DesktopCard(
                     padding: const EdgeInsets.all(28),
                     child: desktopStack(children),

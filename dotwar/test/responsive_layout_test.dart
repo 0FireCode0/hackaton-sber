@@ -7,7 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets('home switches between the phone dock and desktop modes', (
+  testWidgets('home adapts its navigation and game modes to tablet rotation', (
     tester,
   ) async {
     final session = Session()
@@ -33,6 +33,17 @@ void main() {
     expect(find.byType(TerritoryBanner), findsOneWidget);
     expect(find.text('Режимы игры'), findsOneWidget);
     expect(find.text('Через интернет'), findsOneWidget);
+
+    tester.view.physicalSize = const Size(600, 860);
+    await tester.pumpAndSettle();
+    final banner = find.byType(TerritoryBanner);
+    final contacts = find.byTooltip('Контакты');
+    expect(find.byType(GameDock), findsNothing);
+    expect(find.text('Через интернет'), findsOneWidget);
+    expect(
+      tester.getBottomLeft(contacts).dy,
+      lessThan(tester.getTopLeft(banner).dy),
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -92,18 +103,33 @@ void main() {
     await tester.tap(find.text('На одном устройстве'));
     await tester.pumpAndSettle();
     expect(find.byType(DesktopColumns), findsOneWidget);
+
+    tester.view.physicalSize = const Size(600, 860);
+    await tester.pumpAndSettle();
+    final rules = find.text('Правила партии');
+    final players = find.text('Игроки');
+    expect(tester.getTopLeft(rules).dx, tester.getTopLeft(players).dx);
+    expect(tester.getCenter(rules).dy, lessThan(tester.getCenter(players).dy));
     await tester.tap(find.text('Начать игру'));
     await tester.pumpAndSettle();
 
     final board = find.byType(GameBoard);
     final pass = find.text('Передать ход');
-    expect(tester.getCenter(board).dx, lessThan(tester.getCenter(pass).dx));
+    expect(find.text('Счёт партии'), findsOneWidget);
+    expect(
+      tester.getBottomLeft(board).dy,
+      lessThan(tester.getTopLeft(pass).dy),
+    );
     await tester.tap(board);
     await tester.pumpAndSettle();
     expect(
       find.text('Можно перенести точку на другое свободное пересечение.'),
       findsOneWidget,
     );
+
+    tester.view.physicalSize = const Size(860, 600);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(board).dx, lessThan(tester.getCenter(pass).dx));
 
     tester.view.physicalSize = const Size(390, 780);
     await tester.pumpAndSettle();
