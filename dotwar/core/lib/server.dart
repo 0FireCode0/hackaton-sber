@@ -231,6 +231,22 @@ class DotWarServer {
     return value.trim();
   }
 
+  String _friendId(Json data) {
+    final id = _text(data, 'id').toUpperCase();
+    if (!RegExp(r'^[A-Z0-9]{8}$').hasMatch(id)) {
+      throw const ApiError('Введите ID из восьми букв или цифр');
+    }
+    return id;
+  }
+
+  String _friendStatus(Json account, Json other) {
+    if (account['id'] == other['id']) return 'self';
+    if ((account['friends'] as List).contains(other['id'])) return 'friends';
+    if ((account['pending'] as List).contains(other['id'])) return 'incoming';
+    if ((other['pending'] as List).contains(account['id'])) return 'sent';
+    return 'available';
+  }
+
   String _password(Json data) {
     final value = data['password'];
     if (value is! String || value.length < 8 || value.length > 128) {
@@ -244,6 +260,7 @@ class DotWarServer {
     'host': room['host'],
     'name': room['name'],
     'size': room['size'],
+    'turnSeconds': room['turnSeconds'] ?? 0,
     'rated': room['rated'],
     'guest': room['guest'],
     'version': room['version'],
@@ -252,6 +269,7 @@ class DotWarServer {
       'player': room['host'] == me ? 0 : 1,
       'game': _games[room['id']]?.toJson(),
       'delta': room['delta'],
+      'serverTime': DateTime.now().millisecondsSinceEpoch,
     },
   };
 
@@ -261,6 +279,12 @@ class DotWarServer {
       _rooms[_text(input, 'room', max: 8).toUpperCase()] ??
       (throw const ApiError('Игра не найдена', 404));
   List _history(Json account) => account['history'] as List;
+
+  bool _expireRoomTurn(Json room) {
+    if (_games[room['id']]?.expireTurn(DateTime.now()) != true) return false;
+    room['version'] = (room['version'] as int) + 1;
+    return true;
+  }
 
   void _recordRoom(Json room, Game game) {
     if (room['delta'] != null) return;
@@ -297,6 +321,7 @@ class DotWarServer {
         'service': 'DotWar',
         'protocol': 1,
         'lan': lanOnly,
+        'turnClock': true,
       };
     if (route == '/lan/session' && lanOnly) {
       final name = _text(data, 'name', max: 16);
@@ -458,25 +483,36 @@ class DotWarServer {
             return room != null && room['guest'] == null;
           }).toList(),
         };
+      case '/friends/find':
+        final other = _accounts[_friendId(data)];
+        if (other == null) return {'status': 'not_found'};
+        return {
+          'player': _public(other),
+          'status': _friendStatus(account, other),
+        };
       case '/friends/request':
-        final id = _text(data, 'id', max: 8).toUpperCase();
+        final id = _friendId(data);
         final other = _accounts[id];
-        if (other == null || id == me)
+        if (other == null)
           throw const ApiError('Игрок с таким ID не найден', 404);
-        if (!(account['friends'] as List).contains(id) &&
-            !(other['pending'] as List).contains(me))
-          (other['pending'] as List).add(me);
+        final status = _friendStatus(account, other);
+        if (status == 'self') {
+          throw const ApiError('Нельзя отправить запрос самому себе');
+        }
+        if (status != 'available') return {'status': status};
+        (other['pending'] as List).add(me);
         await _save();
-        return {};
+        return {'status': 'sent'};
       case '/friends/answer':
-        final id = _text(data, 'id', max: 8).toUpperCase();
+        final id = _friendId(data);
         if (!(account['pending'] as List).remove(id))
           throw const ApiError('Запрос не найден', 404);
         final other = _accounts[id]!;
-        if (data['accept'] == true &&
-            !(account['friends'] as List).contains(id)) {
-          (account['friends'] as List).add(id);
-          (other['friends'] as List).add(me);
+        if (data['accept'] == true) {
+          final friends = account['friends'] as List;
+          final otherFriends = other['friends'] as List;
+          if (!friends.contains(id)) friends.add(id);
+          if (!otherFriends.contains(me)) otherFriends.add(me);
           (other['pending'] as List).remove(me);
         }
         await _save();
@@ -496,11 +532,17 @@ class DotWarServer {
                   r['guest'] == null && r['private'] == false,
             )
             .take(100);
-        return {'rooms': entries.map((r) => _roomView(r, me)).toList()};
+        return {
+          'rooms': entries.map((r) => _roomView(r, me)).toList(),
+          'turnClock': true,
+        };
       case '/rooms/create':
         final size = data['size'];
         if (size is! int || size < 4 || size > 20)
           throw const ApiError('Выберите поле 4–20');
+        final turnSeconds = data['turnSeconds'] ?? 0;
+        if (turnSeconds is! int || !Game.validTurnSeconds(turnSeconds))
+          throw const ApiError('Выберите время хода от 5 до 120 секунд');
         final current = _rooms.values
             .where((r) => r['host'] == me && r['guest'] == null)
             .length;
@@ -522,6 +564,7 @@ class DotWarServer {
           'host': me,
           'name': name,
           'size': size,
+          'turnSeconds': turnSeconds,
           'rated': !lanOnly && friend == null && data['rated'] == true,
           'private': friend != null,
           'invited': friend,
@@ -550,10 +593,12 @@ class DotWarServer {
         String display(Json a) => (a['name'] as String).isEmpty
             ? a['login'] as String
             : a['name'] as String;
-        _games[room['id'] as String] = Game(room['size'] as int, [
-          display(host),
-          display(account),
-        ], active: _secure.nextInt(2));
+        _games[room['id'] as String] = Game(
+          room['size'] as int,
+          [display(host), display(account)],
+          active: _secure.nextInt(2),
+          turnSeconds: room['turnSeconds'] as int? ?? 0,
+        );
         (account['invites'] as List).removeWhere(
           (v) => v['room'] == room['id'],
         );
@@ -563,6 +608,7 @@ class DotWarServer {
         final room = _room(data);
         if (!_member(room, me))
           throw const ApiError('Игра доступна только участникам', 403);
+        if (_expireRoomTurn(room)) await _save();
         if (data['version'] == room['version']) return {'unchanged': true};
         return _roomView(room, me, includeGame: true);
       case '/rooms/cancel':
@@ -576,6 +622,10 @@ class DotWarServer {
         final room = _room(data);
         if (!_member(room, me))
           throw const ApiError('Игра доступна только участникам', 403);
+        if (_expireRoomTurn(room)) {
+          await _save();
+          return _roomView(room, me, includeGame: true);
+        }
         if (data['version'] != room['version'])
           throw const ApiError('Позиция обновилась. Повторите действие', 409);
         final game =

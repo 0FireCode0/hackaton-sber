@@ -4,6 +4,7 @@ import 'package:dotwar/main.dart';
 import 'package:dotwar/services/session.dart';
 import 'package:dotwar/ui/design.dart';
 import 'package:dotwar/ui/home.dart';
+import 'package:dotwar/ui/lobby.dart';
 import 'package:dotwar/ui/match.dart';
 import 'package:dotwar_core/client.dart';
 import 'package:dotwar_core/game.dart';
@@ -17,6 +18,24 @@ void setScreen(WidgetTester tester, Size screen) {
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
+}
+
+class _InMemoryOnlineClient extends DotWarClient {
+  _InMemoryOnlineClient(this.server, String token)
+    : super.network(Uri.https('dotwar.example.test')) {
+    this.token = token;
+  }
+
+  final DotWarServer server;
+
+  @override
+  Future<Json> call(String route, [Json data = const {}]) =>
+      server.dispatch(route, data, token);
+}
+
+class _OnlineSession extends Session {
+  @override
+  Future<bool> connectOnline({bool interactive = false}) async => true;
 }
 
 void main() {
@@ -115,6 +134,81 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('a timed turn discards a draft and passes to the next player', (
+    tester,
+  ) async {
+    final game = Game(4, ['Первый', 'Второй', 'Третий'], turnSeconds: 30);
+    await tester.pumpWidget(
+      MaterialApp(home: MatchPage.local(game, mode: 'Матч', record: null)),
+    );
+    expect(find.text('30 сек.'), findsOneWidget);
+    game.tap(0);
+    game.bonusTurn = true;
+    game.turnDeadline = DateTime.now().millisecondsSinceEpoch - 1;
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(game.colors[0], 0);
+    expect(game.bonusTurn, isFalse);
+    expect(game.moves.single['action'], 'Пропуск по времени');
+    expect(find.text('Ходит Второй'), findsOneWidget);
+    expect(find.text('30 сек.'), findsOneWidget);
+  });
+
+  testWidgets('demo replay preserves moves and saves to its own account', (
+    tester,
+  ) async {
+    setScreen(tester, const Size(360, 600));
+    final server = DotWarServer();
+    final owner = await server.startDeviceSession('Рома', null);
+    final other = await server.startDeviceSession('Другой', null);
+    final client = DotWarClient.local(server)..token = owner['token'] as String;
+    final session = Session()
+      ..client = client
+      ..profile = object(owner['profile']);
+    await tester.pumpWidget(MaterialApp(home: LocalSetup(session)));
+    await tester.tap(find.text('Демо'));
+    await tester.pumpAndSettle();
+    expect(find.text('Сложность бота 1'), findsOneWidget);
+    expect(find.text('Сложность бота 2'), findsOneWidget);
+    await tester.ensureVisible(find.text('Начать игру'));
+    await tester.tap(find.text('Начать игру'));
+    await tester.pumpAndSettle();
+
+    Game position() => tester.widget<GameBoard>(find.byType(GameBoard)).game;
+    final first = position().moves.single['vertex'];
+    expect(position().moves.single['player'], 0);
+    await tester.tap(find.text('Ход назад'));
+    await tester.pumpAndSettle();
+    expect(position().moves, isEmpty);
+    expect(position().colors.every((color) => color == 0), isTrue);
+    await tester.tap(find.text('Ход вперёд'));
+    await tester.pumpAndSettle();
+    expect(position().moves.single['vertex'], first);
+
+    await tester.tap(find.byTooltip('Настройки демо'));
+    await tester.pumpAndSettle();
+    expect(find.text('Скорость показа'), findsOneWidget);
+    await tester.tap(find.text('Готово'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ход вперёд'));
+    await tester.pumpAndSettle();
+    expect(position().moves.last['player'], 1);
+
+    client.token = other['token'] as String;
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    final history =
+        (await server.dispatch(
+              '/history',
+              {},
+              owner['token'] as String,
+            ))['history']
+            as List;
+    expect(history.single['mode'], 'Демонстрация');
+    expect(history.single['game']['moves'], hasLength(2));
+    expect((await client.call('/history'))['history'], isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('friend ID remains editable without an online account', (
     tester,
   ) async {
@@ -131,12 +225,62 @@ void main() {
     expect(field, findsOneWidget);
     await tester.enterText(field, 'ABCD1234');
     expect(find.text('ABCD1234'), findsOneWidget);
-    await tester.tap(find.text('Добавить по ID'));
+    await tester.tap(find.text('Найти по ID'));
     await tester.pumpAndSettle();
     expect(
-      find.text('Для отправки запроса нужно подключение к интернету'),
+      find.text('Для поиска друзей нужно подключение к интернету'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('search sends a request that appears on the open Friends page', (
+    tester,
+  ) async {
+    final server = DotWarServer();
+    Future<Session> player(String name) async {
+      final credentials = await server.startDeviceSession(name, null);
+      return _OnlineSession()
+        ..loading = false
+        ..profile = object(credentials['profile'])
+        ..client = _InMemoryOnlineClient(
+          server,
+          credentials['token'] as String,
+        );
+    }
+
+    final sender = await player('Первый');
+    final recipient = await player('Второй');
+    Widget screen(Session session) =>
+        MaterialApp(home: FriendsPage(session, key: ObjectKey(session)));
+
+    await tester.pumpWidget(screen(sender));
+    await tester.pumpAndSettle();
+    final id = (recipient.profile!['id'] as String).toLowerCase();
+    await tester.enterText(find.byType(TextField), 'ID: $id');
+    await tester.tap(find.text('Найти по ID'));
+    await tester.pumpAndSettle();
+    expect(find.text('Второй'), findsOneWidget);
+    await tester.tap(find.text('Отправить запрос'));
+    await tester.pumpAndSettle();
+    expect(find.text('Запрос отправлен. Ожидает ответа.'), findsOneWidget);
+
+    await tester.pumpWidget(screen(recipient));
+    await tester.pumpAndSettle();
+    expect(find.text('Запросы в друзья'), findsOneWidget);
+    await tester.tap(find.byTooltip('Отклонить'));
+    await tester.pumpAndSettle();
+    expect((await recipient.client.call('/friends'))['pending'], isEmpty);
+    expect(find.text('Запросы в друзья'), findsNothing);
+    await sender.client.call('/friends/request', {'id': id});
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.text('Запросы в друзья'), findsOneWidget);
+    await tester.tap(find.byTooltip('Принять'));
+    await tester.pumpAndSettle();
+    expect(find.text('Запросы в друзья'), findsNothing);
+    expect(find.text('Первый'), findsOneWidget);
+    expect((await sender.client.call('/friends'))['friends'], hasLength(1));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('a captured dot keeps its placement color in saved games', (
@@ -181,4 +325,61 @@ void main() {
     final red = palette.player(1).toARGB32();
     expect(dot, ((red & 0x00ffffff) << 8) | 0xff);
   });
+
+  for (final legacy in [false, true]) {
+    testWidgets('history replays terrain and dots, legacy=$legacy', (
+      tester,
+    ) async {
+      setScreen(tester, const Size(390, 844));
+      final game = Game(4, ['Первый', 'Второй']);
+      for (final vertex in [0, 24, 1, 23]) {
+        game.tap(vertex);
+        game.pass(automatic: false);
+      }
+      game.tap(5);
+      game.capture([0, 1, 5]);
+      game.pass();
+      game.finishDemo();
+      if (legacy) game.moves[4].remove('territory');
+      final server = DotWarServer();
+      final owner = await server.startDeviceSession('Рома', null);
+      final client = DotWarClient.local(server)
+        ..token = owner['token'] as String;
+      final session = Session()..client = client;
+      await client.call('/history/local', {
+        'id': 'test-replay',
+        'mode': 'Матч',
+        'game': game.toJson(),
+      });
+      await tester.pumpWidget(MaterialApp(home: HistoryPage(session)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Первый · Второй'));
+      await tester.pumpAndSettle();
+      final back = find.text('Ход назад'), forward = find.text('Ход вперёд');
+      Game position() => tester.widget<GameBoard>(find.byType(GameBoard)).game;
+
+      await Scrollable.ensureVisible(tester.element(back), alignment: 1);
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      expect(find.text('Ход 5 из 6'), findsOneWidget);
+      expect(position().territories.single.wall, [0, 1, 5]);
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      expect(position().territories, isEmpty);
+      expect(position().colors[5], 0);
+      await tester.tap(forward);
+      await tester.pumpAndSettle();
+      expect(position().colors[5], 1);
+      expect(position().territories.single.wall, [0, 1, 5]);
+      expect(game.moves, hasLength(6));
+
+      final labels = tester.widgetList<Text>(find.text('Хороший ход')).toList();
+      expect(labels, isNotEmpty);
+      expect(
+        labels.every((label) => label.style?.color == const Color(0xff19713c)),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
 }

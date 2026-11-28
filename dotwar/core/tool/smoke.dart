@@ -110,6 +110,19 @@ void exerciseTurnRules() {
       'out-of-turn bot did not mutate the game',
     );
   }
+
+  final demo = Game(4, ['Бот 1', 'Бот 2']);
+  demo.colors[6] = demo.colors[7] = 1;
+  demo.playBot(2, Random(8), player: 0, grantBonus: true);
+  check(
+    demo.territories.single.player == 0 && demo.bonusTurn && demo.active == 0,
+    'a demo bot keeps the turn after its first capture',
+  );
+  demo.playBot(2, Random(8), player: demo.active, grantBonus: true);
+  check(
+    demo.active == 1 && !demo.bonusTurn && demo.moves.length == 2,
+    'the second demo bot plays after the bonus turn',
+  );
 }
 
 Future<void> main() async {
@@ -152,7 +165,22 @@ Future<void> main() async {
         'allowInvites': true,
       });
     }
-    await clients[0].call('/friends/request', {'id': ids[1]});
+    final lookup = await clients[0].call('/friends/find', {
+      'id': ' ${ids[1].toLowerCase()} ',
+    });
+    check(
+      lookup['status'] == 'available' &&
+          object(lookup['player'])['id'] == ids[1],
+      'friend lookup resolves the exact normalized ID',
+    );
+    for (var i = 0; i < 2; i++) {
+      await clients[0].call('/friends/request', {'id': ids[1]});
+    }
+    final incoming = (await clients[1].call('/friends'))['pending'] as List;
+    check(
+      object(incoming.single)['id'] == ids[0],
+      'recipient gets a single request after a retry',
+    );
     await clients[1].call('/friends/answer', {'id': ids[0], 'accept': true});
     final friendly = await clients[0].call('/rooms/create', {
       'size': 4,
@@ -236,6 +264,48 @@ Future<void> main() async {
       object(persisted['profile'])['mmr'] == 125,
       'ratings and sessions persist across restarts',
     );
+
+    final timed = await clients[0].call('/rooms/create', {
+      'size': 4,
+      'turnSeconds': 5,
+    });
+    final timedId = timed['id'];
+    final start = await clients[1].call('/rooms/join', {'room': timedId});
+    final initial = Game.fromJson(object(start['game']));
+    final draft = await clients[initial.active].call('/rooms/move', {
+      'room': timedId,
+      'version': start['version'],
+      'action': 'tap',
+      'vertex': 0,
+    });
+    final deadline = object(draft['game'])['turnDeadline'] as int;
+    check(deadline == initial.turnDeadline, 'draft does not reset the clock');
+    await Future<void>.delayed(
+      Duration(
+        milliseconds: deadline - DateTime.now().millisecondsSinceEpoch + 20,
+      ),
+    );
+    final expired = await clients[initial.active].call('/rooms/move', {
+      'room': timedId,
+      'version': draft['version'],
+      'action': 'pass',
+    });
+    final next = Game.fromJson(object(expired['game']));
+    check(
+      next.active == 1 - initial.active &&
+          next.colors[0] == 0 &&
+          next.moves.single['action'] == 'Пропуск по времени' &&
+          next.turnDeadline! > deadline,
+      'server rejects late confirmation and starts the next turn',
+    );
+    final observed = await clients[next.active].call('/rooms/state', {
+      'room': timedId,
+      'version': draft['version'],
+    });
+    check(
+      observed['version'] == expired['version'],
+      'both clients see the same expired turn',
+    );
   } finally {
     for (final client in clients) {
       client.close();
@@ -259,6 +329,6 @@ Future<void> main() async {
   host.close();
   guest.close();
   stdout.writeln(
-    'OK: local turns, native wall capture, online game, end consent, MMR, friends, invitations, history, persistence and LAN guest play.',
+    'OK: local turns, native wall capture, online game, turn timeout, end consent, MMR, friends, invitations, history, persistence and LAN guest play.',
   );
 }

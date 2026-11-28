@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dotwar_core/game.dart';
 import 'package:dotwar_core/server.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +10,7 @@ import 'auth.dart';
 import 'design.dart';
 import 'lobby.dart';
 import 'match.dart';
+import 'turn_settings.dart';
 
 class HomePage extends StatelessWidget {
   const HomePage(this.session, {super.key});
@@ -277,18 +280,25 @@ class ProfilePage extends StatelessWidget {
             const SizedBox(height: 18),
             title(session.label),
             const SizedBox(height: 12),
-            Center(
-              child: TextButton.icon(
-                onPressed: () async {
-                  await Clipboard.setData(
-                    ClipboardData(text: '${profile['id']}'),
-                  );
-                  if (context.mounted) toast(context, 'ID скопирован');
-                },
-                icon: const Icon(Icons.copy, size: 17),
-                label: Text('ID: ${profile['id']}'),
+            if (session.online && profile['id'] != null)
+              Center(
+                child: TextButton.icon(
+                  onPressed: () async {
+                    await Clipboard.setData(
+                      ClipboardData(text: '${profile['id']}'),
+                    );
+                    if (context.mounted) toast(context, 'ID скопирован');
+                  },
+                  icon: const Icon(Icons.copy, size: 17),
+                  label: Text('ID: ${profile['id']}'),
+                ),
+              )
+            else
+              muted(
+                context,
+                'ID для друзей доступен в онлайн-аккаунте.',
+                center: true,
               ),
-            ),
             const SizedBox(height: 13),
             Panel(
               child: Row(
@@ -337,8 +347,9 @@ class ProfilePage extends StatelessWidget {
 }
 
 class _LoadList extends StatefulWidget {
-  const _LoadList(this.load, this.display);
+  const _LoadList(this.load, this.display, {this.refreshInterval});
   final Future<Json> Function() load;
+  final Duration? refreshInterval;
   final List<Widget> Function(
     BuildContext context,
     Json data,
@@ -350,9 +361,43 @@ class _LoadList extends StatefulWidget {
 }
 
 class _LoadListState extends State<_LoadList> {
-  late Future<Json> _data = widget.load();
+  late Future<Json> _data;
+  Timer? _refreshTimer;
+  int _pending = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _data = _load();
+    if (widget.refreshInterval case final Duration interval) {
+      _refreshTimer = Timer.periodic(interval, (_) {
+        if (_pending == 0 && (ModalRoute.of(context)?.isCurrent ?? true)) {
+          _reload();
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<Json> _load() async {
+    _pending++;
+    try {
+      return await widget.load();
+    } finally {
+      _pending--;
+    }
+  }
+
   void _reload() {
-    if (mounted) setState(() => _data = widget.load());
+    if (!mounted) return;
+    setState(() {
+      _data = _load();
+    });
   }
 
   @override
@@ -527,6 +572,9 @@ class FriendsPage extends StatelessWidget {
     String? message,
   ]) async {
     try {
+      if (!session.online) {
+        throw const ApiError('Запросы доступны в онлайн-аккаунте');
+      }
       await session.client.call(route, data);
       if (context.mounted) {
         if (message != null) toast(context, message);
@@ -544,14 +592,35 @@ class FriendsPage extends StatelessWidget {
     String? friend,
   }) async {
     try {
+      if (!session.online) {
+        throw const ApiError('Дружеская игра доступна в онлайн-аккаунте');
+      }
       var size = 10;
+      var turnSeconds = Game.defaultTurnSeconds;
+      final turnClock =
+          friend != null &&
+          (await session.client.call('/health'))['turnClock'] == true;
+      if (!context.mounted) return;
       if (friend != null) {
         final selected = await showDialog<int>(
           context: context,
           builder: (ctx) => StatefulBuilder(
             builder: (context, set) => AlertDialog(
               title: const Text('Дружеская игра'),
-              content: BoardSize(size, (value) => set(() => size = value)),
+              scrollable: true,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  BoardSize(size, (value) => set(() => size = value)),
+                  if (turnClock) ...[
+                    const SizedBox(height: 12),
+                    TurnTimeField(
+                      turnSeconds,
+                      (value) => set(() => turnSeconds = value),
+                    ),
+                  ],
+                ],
+              ),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(ctx),
@@ -572,7 +641,12 @@ class FriendsPage extends StatelessWidget {
         id != null ? '/rooms/join' : '/rooms/create',
         id != null
             ? {'room': id}
-            : {'size': size, 'friend': friend, 'rated': false},
+            : {
+                'size': size,
+                'friend': friend,
+                'rated': false,
+                if (turnClock) 'turnSeconds': turnSeconds,
+              },
       );
       if (context.mounted) {
         await pushPage(
@@ -597,6 +671,11 @@ class FriendsPage extends StatelessWidget {
     body: _LoadList(
       () async {
         try {
+          if (!session.online) {
+            throw const ApiError(
+              'Войдите в онлайн-аккаунт, чтобы увидеть друзей и запросы.',
+            );
+          }
           return await session.client.call('/friends');
         } on ApiError catch (error) {
           return {
@@ -656,7 +735,13 @@ class FriendsPage extends StatelessWidget {
                 children: [
                   Avatar(value: player['avatar'] as String? ?? ''),
                   const SizedBox(width: 9),
-                  Expanded(child: Text('${player['name']}')),
+                  Expanded(
+                    child: Text(
+                      (player['name'] as String).isEmpty
+                          ? '${player['login']}'
+                          : '${player['name']}',
+                    ),
+                  ),
                   for (final accept in [true, false])
                     IconButton(
                       tooltip: accept ? 'Принять' : 'Отклонить',
@@ -701,6 +786,7 @@ class FriendsPage extends StatelessWidget {
           ],
         ];
       },
+      refreshInterval: const Duration(seconds: 4),
     ),
   );
 }
@@ -718,6 +804,23 @@ class _FriendIdForm extends StatefulWidget {
 class _FriendIdFormState extends State<_FriendIdForm> {
   final _id = TextEditingController();
   bool _busy = false;
+  Json? _result;
+  String? _searchedId;
+
+  String get _enteredId => _id.text
+      .trim()
+      .replaceFirst(RegExp(r'^ID\s*:\s*', caseSensitive: false), '')
+      .toUpperCase();
+
+  @override
+  void initState() {
+    super.initState();
+    _id.addListener(() {
+      if (_result != null && _enteredId != _searchedId) {
+        setState(() => _result = null);
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -725,32 +828,61 @@ class _FriendIdFormState extends State<_FriendIdForm> {
     super.dispose();
   }
 
-  Future<void> _send() async {
+  Future<void> _find() => _request(send: false);
+
+  Future<void> _request({required bool send}) async {
     if (_busy) return;
-    final id = _id.text.trim().toUpperCase();
+    final id = _enteredId;
     if (!RegExp(r'^[A-Z0-9]{8}$').hasMatch(id)) {
       toast(context, 'Введите ID из восьми букв или цифр');
       return;
     }
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      if (!send) _result = null;
+    });
     try {
       if (!await widget.session.connectOnline(interactive: true)) {
         if (mounted) {
-          toast(context, 'Для отправки запроса нужно подключение к интернету');
+          toast(context, 'Для поиска друзей нужно подключение к интернету');
         }
         return;
       }
       if (!mounted) return;
       if (widget.session.profile == null) {
-        Navigator.popUntil(context, (route) => route.isFirst);
         toast(context, 'Войдите, чтобы добавить друга');
+        Navigator.popUntil(context, (route) => route.isFirst);
         return;
       }
-      await widget.session.client.call('/friends/request', {'id': id});
-      if (mounted) {
-        _id.clear();
-        toast(context, 'Запрос отправлен');
+      final client = widget.session.client;
+      if (id == widget.session.profile?['id']) {
+        toast(context, 'Это ваш ID');
+        return;
+      }
+      if (send) {
+        final data = await client.call('/friends/request', {'id': id});
+        if (!mounted) return;
+        final status = data['status'] as String? ?? 'sent';
+        if (_enteredId == id) {
+          setState(() => _result = {...?_result, 'status': status});
+        }
+        if (status == 'sent') toast(context, 'Запрос отправлен');
         widget.reload();
+      } else {
+        Json data;
+        try {
+          data = await client.call('/friends/find', {'id': id});
+        } on ApiError catch (error) {
+          // Older servers accept friend requests by ID without a lookup route.
+          if (error.status != 404) rethrow;
+          data = {'status': 'direct'};
+        }
+        if (mounted && _enteredId == id) {
+          setState(() {
+            _searchedId = id;
+            _result = data;
+          });
+        }
       }
     } catch (error) {
       if (mounted) toast(context, error);
@@ -760,32 +892,74 @@ class _FriendIdFormState extends State<_FriendIdForm> {
   }
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Field(
-        _id,
-        'ID пользователя',
-        Icons.person_add_alt_1_outlined,
-        maxLength: 8,
-        onSubmit: _send,
-      ),
-      const SizedBox(height: 8),
-      Row(
-        children: [
-          Expanded(
-            child: ActionButton(
-              _busy ? 'Отправляем…' : 'Добавить по ID',
-              _busy ? null : _send,
+  Widget build(BuildContext context) {
+    final result = _result;
+    final status = result?['status'];
+    final rawPlayer = result?['player'];
+    final player = rawPlayer is Map ? object(rawPlayer) : null;
+    final name = player?['name'] as String?;
+    final note = switch (status) {
+      'not_found' => 'Игрок с таким ID не найден. Проверьте его онлайн-ID.',
+      'friends' => 'Этот игрок уже у вас в друзьях.',
+      'incoming' => 'Этот игрок уже отправил вам запрос. Примите его ниже.',
+      'sent' => 'Запрос отправлен. Ожидает ответа.',
+      'direct' => 'Можно отправить запрос по этому ID.',
+      _ => null,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Field(
+          _id,
+          'ID пользователя',
+          Icons.person_add_alt_1_outlined,
+          maxLength: 40,
+          onSubmit: _find,
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(child: ActionButton('Найти по ID', _busy ? null : _find)),
+            IconButton(
+              tooltip: 'Обновить',
+              icon: const Icon(Icons.refresh),
+              onPressed: widget.reload,
+            ),
+          ],
+        ),
+        if (player != null || note != null) ...[
+          const SizedBox(height: 8),
+          Panel(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (player != null)
+                  Row(
+                    children: [
+                      Avatar(value: player['avatar'] as String? ?? ''),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Text(
+                          name == null || name.isEmpty
+                              ? '${player['login']}'
+                              : name,
+                        ),
+                      ),
+                    ],
+                  ),
+                if (note != null) muted(context, note),
+                if (status == 'available' || status == 'direct') ...[
+                  const SizedBox(height: 8),
+                  ActionButton(
+                    _busy ? 'Отправляем…' : 'Отправить запрос',
+                    _busy ? null : () => _request(send: true),
+                  ),
+                ],
+              ],
             ),
           ),
-          IconButton(
-            tooltip: 'Обновить',
-            icon: const Icon(Icons.refresh),
-            onPressed: widget.reload,
-          ),
         ],
-      ),
-    ],
-  );
+      ],
+    );
+  }
 }

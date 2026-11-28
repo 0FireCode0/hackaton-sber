@@ -10,6 +10,7 @@ import '../services/lan.dart';
 import '../services/session.dart';
 import 'design.dart';
 import 'match.dart';
+import 'turn_settings.dart';
 
 Future<T?> pushPage<T>(BuildContext context, Widget page) =>
     Navigator.of(context).push<T>(MaterialPageRoute(builder: (_) => page));
@@ -36,7 +37,10 @@ class LocalSetup extends StatefulWidget {
 
 class _LocalSetupState extends State<LocalSetup> {
   int _size = 10, _seats = 2, _level = 1;
-  bool _bot = false;
+  int _turnSeconds = Game.defaultTurnSeconds, _mode = 0;
+  final _demoLevels = [1, 2];
+  bool get _bot => _mode == 1;
+  bool get _demo => _mode == 2;
   late final _first = TextEditingController(text: widget.session.label);
   final _second = TextEditingController(), _third = TextEditingController();
   @override
@@ -48,13 +52,39 @@ class _LocalSetupState extends State<LocalSetup> {
   }
 
   void _start() {
+    if (_demo) {
+      final account = widget.session.client;
+      final local = account.local;
+      final recorder =
+          (local == null
+                ? DotWarClient.network(account.endpoint)
+                : DotWarClient.local(local))
+            ..token = account.token;
+      const mode = 'Демонстрация';
+      pushPage(
+        context,
+        MatchPage.local(
+          Game(_size, ['Бот 1', 'Бот 2']),
+          mode: mode,
+          demoLevels: _demoLevels,
+          record: (game, id) async {
+            await recorder.call('/history/local', {
+              'id': id,
+              'mode': mode,
+              'game': game.toJson(),
+            });
+          },
+        ),
+      ).whenComplete(recorder.close);
+      return;
+    }
     String name(TextEditingController field, String fallback) =>
         field.text.trim().isEmpty ? fallback : field.text.trim();
     final game = Game(_size, [
       name(_first, 'Игрок 1'),
       _bot ? 'Бот' : name(_second, 'Игрок 2'),
       if (!_bot && _seats == 3) name(_third, 'Игрок 3'),
-    ]);
+    ], turnSeconds: _turnSeconds);
     final mode = _bot ? 'Игра с ботом' : 'На одном устройстве';
     pushPage(
       context,
@@ -75,35 +105,42 @@ class _LocalSetupState extends State<LocalSetup> {
       bottom: 12,
       children: [
         const SizedBox(height: 13),
-        SegmentedButton<bool>(
+        SegmentedButton<int>(
           segments: const [
-            ButtonSegment(value: false, label: Text('Вместе')),
-            ButtonSegment(value: true, label: Text('С ботом')),
+            ButtonSegment(value: 0, label: Text('Вместе')),
+            ButtonSegment(value: 1, label: Text('С ботом')),
+            ButtonSegment(value: 2, label: Text('Демо')),
           ],
-          selected: {_bot},
-          onSelectionChanged: (values) => setState(() => _bot = values.single),
+          selected: {_mode},
+          showSelectedIcon: false,
+          onSelectionChanged: (values) => setState(() => _mode = values.single),
         ),
         const SizedBox(height: 14),
         BoardSize(_size, (value) => setState(() => _size = value)),
         const SizedBox(height: 8),
-        if (_bot) ...[
-          const Text(
-            'Сложность',
-            style: TextStyle(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 9),
-          SegmentedButton<int>(
-            segments: const [
-              ButtonSegment(value: 0, label: Text('Лёгкий')),
-              ButtonSegment(value: 1, label: Text('Средний')),
-              ButtonSegment(value: 2, label: Text('Сложный')),
-            ],
-            selected: {_level},
-            showSelectedIcon: false,
-            onSelectionChanged: (values) =>
-                setState(() => _level = values.single),
-          ),
+        if (_demo) ...[
+          for (var player = 0; player < 2; player++) ...[
+            BotDifficultyField(
+              'Сложность бота ${player + 1}',
+              _demoLevels[player],
+              (value) => setState(() => _demoLevels[player] = value),
+            ),
+            const SizedBox(height: 8),
+          ],
         ] else ...[
+          TurnTimeField(
+            _turnSeconds,
+            (value) => setState(() => _turnSeconds = value),
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (_bot)
+          BotDifficultyField(
+            'Сложность',
+            _level,
+            (value) => setState(() => _level = value),
+          )
+        else if (!_demo)
           SegmentedButton<int>(
             segments: const [
               ButtonSegment(value: 2, label: Text('Два игрока')),
@@ -113,10 +150,10 @@ class _LocalSetupState extends State<LocalSetup> {
             onSelectionChanged: (values) =>
                 setState(() => _seats = values.single),
           ),
-        ],
         const SizedBox(height: 14),
-        Field(_first, 'Игрок 1', Icons.person_outline_rounded, maxLength: 16),
-        if (!_bot) ...[
+        if (!_demo)
+          Field(_first, 'Игрок 1', Icons.person_outline_rounded, maxLength: 16),
+        if (!_demo && !_bot) ...[
           const SizedBox(height: 8),
           Field(
             _second,
@@ -125,7 +162,7 @@ class _LocalSetupState extends State<LocalSetup> {
             maxLength: 16,
           ),
         ],
-        if (!_bot && _seats == 3) ...[
+        if (!_demo && !_bot && _seats == 3) ...[
           const SizedBox(height: 8),
           Field(
             _third,
@@ -196,6 +233,8 @@ class _LobbyPageState extends State<LobbyPage> {
   Timer? _timer;
   bool _busy = false, _fetch = false, _rated = false;
   int _size = 10;
+  int _turnSeconds = Game.defaultTurnSeconds;
+  bool _turnClock = false;
   String? _error;
   List<Json> _rooms = [];
   String get _mode => widget.lan ? 'Локальная сеть' : 'Через интернет';
@@ -248,6 +287,7 @@ class _LobbyPageState extends State<LobbyPage> {
       if (mounted) {
         setState(() {
           _rooms = (response['rooms'] as List).map(object).toList();
+          _turnClock = response['turnClock'] == true;
           _error = null;
         });
       }
@@ -295,6 +335,7 @@ class _LobbyPageState extends State<LobbyPage> {
       final room = await _client!.call('/rooms/create', {
         'size': _size,
         'rated': _rated,
+        if (widget.lan || _turnClock) 'turnSeconds': _turnSeconds,
       });
       if (mounted) setState(() => _busy = false);
       if (mounted && _host != null) {
@@ -410,6 +451,18 @@ class _LobbyPageState extends State<LobbyPage> {
           ),
           const SizedBox(height: 12),
           BoardSize(_size, (size) => setState(() => _size = size)),
+          const SizedBox(height: 12),
+          if (widget.lan || _turnClock)
+            TurnTimeField(
+              _turnSeconds,
+              (value) => setState(() => _turnSeconds = value),
+            )
+          else
+            muted(
+              context,
+              'Таймер доступен после обновления сервера.',
+              size: 13,
+            ),
           if (!widget.lan)
             SwitchListTile(
               title: const Text('Рейтинговая игра'),
