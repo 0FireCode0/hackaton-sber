@@ -1,0 +1,679 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+
+import 'game.dart';
+
+typedef Json = Map<String, dynamic>;
+
+class ApiError implements Exception {
+  const ApiError(this.message, [this.status = 400]);
+  final String message;
+  final int status;
+  @override
+  String toString() => message;
+}
+
+String rankOf(int mmr) => switch (mmr) {
+  <= 200 => 'Рекрутер',
+  <= 400 => 'Рыцарь',
+  <= 600 => 'Легенда',
+  <= 800 => 'Властелин',
+  _ => 'Титан',
+};
+
+Json object(Object? value) => Map<String, dynamic>.from(value as Map);
+
+class DotWarServer {
+  DotWarServer({this.file, this.lanOnly = false});
+  final File? file;
+  final bool lanOnly;
+  final _secure = Random.secure();
+  final _accounts = <String, Json>{};
+  final _rooms = <String, Json>{};
+  final _games = <String, Game>{};
+  final _sessions = <String, (String, DateTime)>{};
+  final _rate = <String, List<DateTime>>{};
+  Future<void> _writes = Future.value();
+  HttpServer? _http;
+  int? get port => _http?.port;
+
+  Future<void> load() async {
+    final dataFile = file;
+    if (dataFile == null || !await dataFile.exists()) return;
+    final data = object(jsonDecode(await dataFile.readAsString()));
+    _accounts.addAll(
+      object(data['accounts']).map((k, v) => MapEntry(k, object(v))),
+    );
+    _rooms.addAll(
+      object(data['rooms'] ?? {}).map((k, v) => MapEntry(k, object(v))),
+    );
+    _games.addAll(
+      object(
+        data['games'] ?? {},
+      ).map((k, v) => MapEntry(k, Game.fromJson(object(v)))),
+    );
+    for (final entry in object(data['sessions'] ?? {}).entries) {
+      final raw = entry.value as List;
+      final expiry = DateTime.fromMillisecondsSinceEpoch(raw[1] as int);
+      if (expiry.isAfter(DateTime.now()) && _accounts.containsKey(raw[0])) {
+        _sessions[entry.key] = (raw[0] as String, expiry);
+      }
+    }
+  }
+
+  Future<void> _save() {
+    final dataFile = file;
+    if (dataFile == null) return Future.value();
+    final snapshot = jsonEncode({
+      'accounts': _accounts,
+      'rooms': _rooms,
+      'games': _games.map((k, v) => MapEntry(k, v.toJson())),
+      'sessions': _sessions.map(
+        (key, value) =>
+            MapEntry(key, [value.$1, value.$2.millisecondsSinceEpoch]),
+      ),
+    });
+    final revision = _writes.then((_) async {
+      await dataFile.parent.create(recursive: true);
+      final pending = File('${dataFile.path}.tmp');
+      await pending.writeAsString(snapshot, flush: true);
+      await pending.rename(dataFile.path);
+    });
+    _writes = revision.catchError((Object error) {
+      stderr.writeln('DotWar storage: $error');
+    });
+    return revision;
+  }
+
+  String _code(int length) {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    return List.generate(
+      length,
+      (_) => chars[_secure.nextInt(chars.length)],
+    ).join();
+  }
+
+  String _id(Map<String, dynamic> existing, [int length = 8]) {
+    var id = _code(length);
+    while (existing.containsKey(id)) {
+      id = _code(length);
+    }
+    return id;
+  }
+
+  String _digest(String value) => sha256.convert(utf8.encode(value)).toString();
+
+  Future<String> _derive(String secret, String salt) async {
+    final mac = Hmac(sha256, utf8.encode(secret));
+    var block = mac.convert([...utf8.encode(salt), 0, 0, 0, 1]).bytes;
+    final digest = Uint8List.fromList(block);
+    for (var i = 1; i < 210000; i++) {
+      block = mac.convert(block).bytes;
+      for (var j = 0; j < digest.length; j++) {
+        digest[j] ^= block[j];
+      }
+      if (i % 12000 == 0) await Future<void>.delayed(Duration.zero);
+    }
+    return base64Encode(digest);
+  }
+
+  bool _same(String a, String b) {
+    var difference = a.length ^ b.length;
+    for (var i = 0; i < min(a.length, b.length); i++) {
+      difference |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return difference == 0;
+  }
+
+  Json _account(
+    String id,
+    String login,
+    String email,
+    String salt,
+    String hash,
+    String recovery,
+  ) => {
+    'id': id,
+    'login': login,
+    'email': email,
+    'salt': salt,
+    'hash': hash,
+    'recovery': recovery,
+    'name': '',
+    'avatar': '',
+    'allowInvites': true,
+    'mmr': 100,
+    'friends': <String>[],
+    'pending': <String>[],
+    'invites': <Json>[],
+    'history': <Json>[],
+  };
+
+  Json _session(Json account) {
+    final token = _code(48);
+    _sessions.removeWhere((_, session) => session.$2.isBefore(DateTime.now()));
+    _sessions[_digest(token)] = (
+      account['id'] as String,
+      DateTime.now().add(const Duration(days: 30)),
+    );
+    return {'token': token, 'profile': _public(account, private: true)};
+  }
+
+  Json _authenticated(String? token) {
+    final session = token == null || token.length != 48
+        ? null
+        : _sessions[_digest(token)];
+    if (session == null || !session.$2.isAfter(DateTime.now()))
+      throw const ApiError('Войдите в аккаунт', 401);
+    return _accounts[session.$1]!;
+  }
+
+  List<Json> _rating() =>
+      _accounts.values.where((a) => a['name'] != '').toList()..sort((a, b) {
+        final order = (b['mmr'] as int).compareTo(a['mmr'] as int);
+        return order == 0
+            ? (a['id'] as String).compareTo(b['id'] as String)
+            : order;
+      });
+
+  Json _public(Json account, {bool private = false, int? place}) {
+    final id = account['id'];
+    final mmr = account['mmr'] as int;
+    if (place == null && mmr > 800)
+      place = _rating().indexWhere((a) => a['id'] == id) + 1;
+    return {
+      'id': id,
+      'login': account['login'],
+      'name': account['name'],
+      'avatar': account['avatar'],
+      'mmr': mmr,
+      'rank': rankOf(mmr),
+      if (place != null) 'place': place,
+      if (private) ...{
+        'email': account['email'],
+        'allowInvites': account['allowInvites'],
+      },
+    };
+  }
+
+  Json _byLogin(String value) {
+    for (final account in _accounts.values) {
+      if (account['login'] == value || account['email'] == value)
+        return account;
+    }
+    throw const ApiError('Неверный логин или пароль', 401);
+  }
+
+  String _text(Json data, String key, {int max = 120}) {
+    final value = data[key];
+    if (value is! String || value.length > max)
+      throw const ApiError('Проверьте данные формы');
+    return value.trim();
+  }
+
+  String _password(Json data) {
+    final value = data['password'];
+    if (value is! String || value.length < 8 || value.length > 128) {
+      throw const ApiError('Пароль должен содержать от 8 до 128 символов');
+    }
+    return value;
+  }
+
+  Json _roomView(Json room, String me, {bool includeGame = false}) => {
+    'id': room['id'],
+    'host': room['host'],
+    'name': room['name'],
+    'size': room['size'],
+    'rated': room['rated'],
+    'guest': room['guest'],
+    'version': room['version'],
+    'private': room['private'],
+    if (includeGame) ...{
+      'player': room['host'] == me ? 0 : 1,
+      'game': _games[room['id']]?.toJson(),
+      'delta': room['delta'],
+    },
+  };
+
+  bool _member(Json room, String me) =>
+      room['host'] == me || room['guest'] == me;
+  Json _room(Json input) =>
+      _rooms[_text(input, 'room', max: 8).toUpperCase()] ??
+      (throw const ApiError('Игра не найдена', 404));
+  List _history(Json account) => account['history'] as List;
+
+  void _recordRoom(Json room, Game game) {
+    if (room['delta'] != null) return;
+    final ids = [room['host'] as String, room['guest'] as String];
+    final delta = <int>[0, 0];
+    if (room['rated'] == true && game.winners.length == 1) {
+      final winner = game.winners.single;
+      delta[winner] = 25;
+      delta[1 - winner] = -25;
+    }
+    room['delta'] = delta;
+    for (var i = 0; i < ids.length; i++) {
+      final account = _accounts[ids[i]]!;
+      final previous = account['mmr'] as int;
+      account['mmr'] = max(0, previous + delta[i]);
+      delta[i] = (account['mmr'] as int) - previous;
+      final history = _history(account);
+      history.insert(0, {
+        'id': room['id'],
+        'time': DateTime.now().toUtc().toIso8601String(),
+        'rated': room['rated'],
+        'delta': delta[i],
+        'mode': lanOnly ? 'Локальная сеть' : 'Интернет',
+        'game': game.toJson(),
+      });
+      if (history.length > 60) history.removeLast();
+    }
+  }
+
+  Future<Json> dispatch(String route, Json data, String? token) async {
+    if (route == '/health')
+      return {
+        'status': 'ok',
+        'service': 'DotWar',
+        'protocol': 1,
+        'lan': lanOnly,
+      };
+    if (route == '/lan/session' && lanOnly) {
+      final name = _text(data, 'name', max: 16);
+      if (name.isEmpty) throw const ApiError('Укажите никнейм');
+      final id = _id(_accounts);
+      final a = _account(id, id.toLowerCase(), '', '', '', '')..['name'] = name;
+      _accounts[id] = a;
+      return _session(a);
+    }
+    if (!lanOnly) {
+      if (route == '/register') {
+        final login = _text(data, 'login', max: 24).toLowerCase();
+        final email = _text(data, 'email').toLowerCase();
+        final password = _password(data);
+        if (!RegExp(r'^[a-z0-9_]{3,24}$').hasMatch(login))
+          throw const ApiError('Логин: 3–24 латинские буквы, цифры или _');
+        if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email))
+          throw const ApiError('Укажите действующую почту');
+        final salt = _code(24), recovery = _code(24);
+        final hash = await _derive(password, salt);
+        if (_accounts.values.any(
+          (a) => a['login'] == login || a['email'] == email,
+        ))
+          throw const ApiError('Логин или почта уже используются', 409);
+        final id = _id(_accounts);
+        final account = _account(
+          id,
+          login,
+          email,
+          salt,
+          hash,
+          _digest(recovery),
+        );
+        _accounts[id] = account;
+        final credentials = _session(account)..['recovery'] = recovery;
+        await _save();
+        return credentials;
+      }
+      if (route == '/login') {
+        final login = _text(data, 'login').toLowerCase();
+        final password = _password(data);
+        Json? account;
+        try {
+          account = _byLogin(login);
+        } on ApiError {
+          /* Same hash cost for unknown accounts. */
+        }
+        final hash = await _derive(
+          password,
+          account?['salt'] as String? ?? 'INVALIDACCOUNT',
+        );
+        if (account == null || !_same(hash, account['hash'] as String))
+          throw const ApiError('Неверный логин или пароль', 401);
+        final credentials = _session(account);
+        await _save();
+        return credentials;
+      }
+      if (route == '/recover') {
+        final login = _text(data, 'login').toLowerCase();
+        final code = _text(data, 'recovery', max: 24).toUpperCase();
+        final password = _password(data);
+        Json? account;
+        try {
+          account = _byLogin(login);
+        } on ApiError {
+          /* Uniform error. */
+        }
+        if (account == null ||
+            !_same(_digest(code), account['recovery'] as String))
+          throw const ApiError('Неверный логин или код восстановления', 401);
+        final salt = _code(24), next = _code(24);
+        final digest = await _derive(password, salt);
+        account['salt'] = salt;
+        account['hash'] = digest;
+        account['recovery'] = _digest(next);
+        _sessions.removeWhere((_, s) => s.$1 == account!['id']);
+        final credentials = _session(account)..['recovery'] = next;
+        await _save();
+        return credentials;
+      }
+    }
+
+    final account = _authenticated(token);
+    final me = account['id'] as String;
+    if (lanOnly && !route.startsWith('/rooms/'))
+      throw const ApiError('Маршрут недоступен', 404);
+    switch (route) {
+      case '/profile':
+        return {'profile': _public(account, private: true)};
+      case '/logout':
+        _sessions.remove(_digest(token!));
+        await _save();
+        return {};
+      case '/profile/save':
+        final name = _text(data, 'name', max: 48);
+        if (name.isEmpty || name.runes.length > 16)
+          throw const ApiError('Введите никнейм до 16 символов');
+        final avatar = _text(data, 'avatar', max: 200000);
+        if (avatar.isNotEmpty) {
+          try {
+            final bytes = base64Decode(avatar);
+            if (bytes.length < 8 ||
+                bytes[0] != 137 ||
+                bytes[1] != 80 ||
+                bytes[2] != 78 ||
+                bytes[3] != 71)
+              throw const FormatException();
+          } on FormatException {
+            throw const ApiError('Недопустимое изображение');
+          }
+        }
+        account.addAll({
+          'name': name,
+          'avatar': avatar,
+          'allowInvites': data['allowInvites'] == true,
+        });
+        await _save();
+        return {'profile': _public(account, private: true)};
+      case '/rating':
+        final ranked = _rating().take(100).toList();
+        return {
+          'players': [
+            for (var i = 0; i < ranked.length; i++)
+              _public(ranked[i], place: i + 1),
+          ],
+        };
+      case '/history':
+        return {'history': _history(account)};
+      case '/history/local':
+        final game = object(data['game']);
+        if (game['finished'] != true)
+          throw const ApiError('Партия ещё не закончена');
+        final history = _history(account);
+        final mode = _text(data, 'mode', max: 40);
+        final id = _text(data, 'id', max: 30);
+        if (!history.any((item) => item['id'] == id)) {
+          history.insert(0, {
+            'id': id,
+            'time': DateTime.now().toUtc().toIso8601String(),
+            'rated': false,
+            'delta': 0,
+            'mode': mode,
+            'game': game,
+          });
+          if (history.length > 60) history.removeLast();
+          await _save();
+        }
+        return {};
+      case '/friends':
+        return {
+          'friends': (account['friends'] as List)
+              .map((id) => _public(_accounts[id]!))
+              .toList(),
+          'pending': (account['pending'] as List)
+              .map((id) => _public(_accounts[id]!))
+              .toList(),
+          'invites': (account['invites'] as List).where((entry) {
+            final room = _rooms[entry['room']];
+            return room != null && room['guest'] == null;
+          }).toList(),
+        };
+      case '/friends/request':
+        final id = _text(data, 'id', max: 8).toUpperCase();
+        final other = _accounts[id];
+        if (other == null || id == me)
+          throw const ApiError('Игрок с таким ID не найден', 404);
+        if (!(account['friends'] as List).contains(id) &&
+            !(other['pending'] as List).contains(me))
+          (other['pending'] as List).add(me);
+        await _save();
+        return {};
+      case '/friends/answer':
+        final id = _text(data, 'id', max: 8).toUpperCase();
+        if (!(account['pending'] as List).remove(id))
+          throw const ApiError('Запрос не найден', 404);
+        final other = _accounts[id]!;
+        if (data['accept'] == true &&
+            !(account['friends'] as List).contains(id)) {
+          (account['friends'] as List).add(id);
+          (other['friends'] as List).add(me);
+          (other['pending'] as List).remove(me);
+        }
+        await _save();
+        return {};
+      case '/friends/invite/decline':
+        final id = _text(data, 'room', max: 8);
+        (account['invites'] as List).removeWhere(
+          (record) => record['room'] == id,
+        );
+        await _save();
+        return {};
+      case '/rooms/list':
+        final entries = _rooms.values
+            .where(
+              (r) =>
+                  _member(r, me) && _games[r['id']]?.finished != true ||
+                  r['guest'] == null && r['private'] == false,
+            )
+            .take(100);
+        return {'rooms': entries.map((r) => _roomView(r, me)).toList()};
+      case '/rooms/create':
+        final size = data['size'];
+        if (size is! int || size < 4 || size > 20)
+          throw const ApiError('Выберите поле 4–20');
+        final current = _rooms.values
+            .where((r) => r['host'] == me && r['guest'] == null)
+            .length;
+        if (current >= 5)
+          throw const ApiError('Закройте лишние ожидающие игры');
+        final friend = data['friend'] as String?;
+        final Json? other =
+            friend != null && (account['friends'] as List).contains(friend)
+            ? _accounts[friend]
+            : null;
+        if (friend != null && (other == null || other['allowInvites'] != true))
+          throw const ApiError('Игрок не принимает приглашения');
+        final id = _id(_rooms, 6);
+        final name = (account['name'] as String).isEmpty
+            ? account['login']
+            : account['name'];
+        final room = {
+          'id': id,
+          'host': me,
+          'name': name,
+          'size': size,
+          'rated': !lanOnly && friend == null && data['rated'] == true,
+          'private': friend != null,
+          'invited': friend,
+          'guest': null,
+          'version': 0,
+          'created': DateTime.now().millisecondsSinceEpoch,
+        };
+        _rooms[id] = room;
+        if (other != null)
+          (other['invites'] as List).add({
+            'room': id,
+            'name': name,
+            'from': me,
+          });
+        await _save();
+        return _roomView(room, me, includeGame: true);
+      case '/rooms/join':
+        final room = _room(data);
+        if (_member(room, me)) return _roomView(room, me, includeGame: true);
+        if (room['guest'] != null ||
+            (room['private'] == true && room['invited'] != me))
+          throw const ApiError('К этой игре нельзя присоединиться', 409);
+        room['guest'] = me;
+        room['version'] = 1;
+        final host = _accounts[room['host']]!;
+        String display(Json a) => (a['name'] as String).isEmpty
+            ? a['login'] as String
+            : a['name'] as String;
+        _games[room['id'] as String] = Game(room['size'] as int, [
+          display(host),
+          display(account),
+        ], active: _secure.nextInt(2));
+        (account['invites'] as List).removeWhere(
+          (v) => v['room'] == room['id'],
+        );
+        await _save();
+        return _roomView(room, me, includeGame: true);
+      case '/rooms/state':
+        final room = _room(data);
+        if (!_member(room, me))
+          throw const ApiError('Игра доступна только участникам', 403);
+        if (data['version'] == room['version']) return {'unchanged': true};
+        return _roomView(room, me, includeGame: true);
+      case '/rooms/cancel':
+        final room = _room(data);
+        if (room['host'] != me || room['guest'] != null)
+          throw const ApiError('Эту игру уже нельзя закрыть');
+        _rooms.remove(room['id']);
+        await _save();
+        return {};
+      case '/rooms/move':
+        final room = _room(data);
+        if (!_member(room, me))
+          throw const ApiError('Игра доступна только участникам', 403);
+        if (data['version'] != room['version'])
+          throw const ApiError('Позиция обновилась. Повторите действие', 409);
+        final game =
+            _games[room['id']] ?? (throw const ApiError('Дождитесь соперника'));
+        final seat = room['host'] == me ? 0 : 1;
+        final action = _text(data, 'action', max: 16);
+        if (game.active != seat &&
+            !{'end', 'accept', 'decline'}.contains(action))
+          throw const ApiError('Сейчас ход соперника', 409);
+        switch (action) {
+          case 'tap':
+            final vertex = data['vertex'];
+            if (vertex is! int) throw const ApiError('Выберите пересечение');
+            game.tap(vertex);
+          case 'pass':
+            game.pass();
+          case 'cancel':
+            game.cancel();
+          case 'end':
+            game.proposeEnd(seat);
+          case 'accept':
+            game.answerEnd(seat, true);
+          case 'decline':
+            game.answerEnd(seat, false);
+          default:
+            throw const ApiError('Неизвестное действие');
+        }
+        room['version'] = (room['version'] as int) + 1;
+        if (game.finished) _recordRoom(room, game);
+        await _save();
+        return _roomView(room, me, includeGame: true);
+      default:
+        throw const ApiError('Маршрут не найден', 404);
+    }
+  }
+
+  Future<void> listen(InternetAddress address, int port) async {
+    _http = await HttpServer.bind(address, port);
+    _http!.listen((request) => unawaited(_handle(request)));
+  }
+
+  Future<void> close() async {
+    await _http?.close(force: true);
+  }
+
+  Future<void> _handle(HttpRequest request) async {
+    final response = request.response;
+    response.headers.contentType = ContentType.json;
+    response.headers.set('cache-control', 'no-store');
+    final route = request.uri.path;
+    try {
+      if (route == '/health' && request.method == 'GET') {
+        response.write(jsonEncode(await dispatch(route, {}, null)));
+        return;
+      }
+      if (request.method != 'POST')
+        throw const ApiError('Используйте POST', 405);
+      if ({'/login', '/register', '/recover', '/lan/session'}.contains(route)) {
+        final address = request.connectionInfo?.remoteAddress;
+        final forwarded = address?.isLoopback == true
+            ? request.headers.value('x-real-ip')
+            : null;
+        final key = forwarded ?? address?.address ?? 'local';
+        final now = DateTime.now();
+        final attempts = _rate.putIfAbsent(key, () => []);
+        attempts.removeWhere(
+          (time) => now.difference(time) > const Duration(minutes: 1),
+        );
+        if (attempts.length >= 12)
+          throw const ApiError(
+            'Слишком много попыток. Повторите через минуту',
+            429,
+          );
+        attempts.add(now);
+        if (_rate.length > 1024)
+          _rate.removeWhere(
+            (_, values) =>
+                now.difference(values.last) > const Duration(minutes: 1),
+          );
+      }
+      final body = BytesBuilder(copy: false);
+      await for (final chunk in request.timeout(const Duration(seconds: 10))) {
+        body.add(chunk);
+        if (body.length > 700000)
+          throw const ApiError('Запрос слишком большой', 413);
+      }
+      final data = object(jsonDecode(utf8.decode(body.takeBytes())));
+      final authorization = request.headers.value('authorization');
+      final token = authorization != null && authorization.startsWith('Bearer ')
+          ? authorization.substring(7)
+          : null;
+      response.write(jsonEncode(await dispatch(route, data, token)));
+    } on ApiError catch (e) {
+      response.statusCode = e.status;
+      response.write(jsonEncode({'error': e.message}));
+    } on GameRule catch (e) {
+      response.statusCode = 400;
+      response.write(jsonEncode({'error': e.message}));
+    } on FormatException {
+      response.statusCode = 400;
+      response.write('{"error":"Некорректный формат запроса"}');
+    } on TimeoutException {
+      response.statusCode = 408;
+      response.write('{"error":"Время ожидания истекло"}');
+    } on TypeError {
+      response.statusCode = 400;
+      response.write('{"error":"Некорректные параметры запроса"}');
+    } catch (error, stack) {
+      stderr.writeln('$error\n$stack');
+      response.statusCode = 500;
+      response.write('{"error":"Ошибка сервера"}');
+    } finally {
+      await response.close();
+    }
+  }
+}

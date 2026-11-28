@@ -1,0 +1,47 @@
+name: DotWar Windows installer
+on:
+  workflow_dispatch:
+  push:
+    branches: [R-branch]
+    paths: ['dotwar/**', 'main.cpp', '.github/workflows/dotwar-windows.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.6'
+          channel: stable
+      - name: Build DotWar
+        working-directory: dotwar
+        run: flutter build windows --release --dart-define=DOTWAR_ENDPOINT=https://parlingmap.ru/dotwar/api
+      - name: Package installer
+        working-directory: dotwar
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path -LiteralPath $iscc)) {
+            choco install innosetup -y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          New-Item -ItemType Directory -Path release -Force | Out-Null
+          $build = (Resolve-Path 'build/windows/x64/runner/Release').Path
+          $outputDir = (Resolve-Path 'release').Path
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $crt = Get-ChildItem (Join-Path $vs 'VC/Redist/MSVC') -Directory |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Get-ChildItem (Join-Path $_.FullName 'x64') -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue } |
+            Select-Object -First 1
+          if ($crt) { Copy-Item (Join-Path $crt.FullName '*.dll') -Destination $build }
+          & $iscc "/DBuildDirectory=$build" "/DOutputDirectory=$outputDir" tools/release/DotWar.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DotWar-Windows-x64-Setup
+          path: dotwar/release/DotWar-Windows-x64-Setup.exe
+          if-no-files-found: error
