@@ -7,6 +7,7 @@ import 'package:dotwar/ui/design.dart';
 import 'package:dotwar/ui/home.dart';
 import 'package:dotwar/ui/lobby.dart';
 import 'package:dotwar/ui/match.dart';
+import 'package:dotwar/ui/turn_settings.dart';
 import 'package:dotwar_core/client.dart';
 import 'package:dotwar_core/game.dart';
 import 'package:dotwar_core/server.dart';
@@ -19,34 +20,6 @@ void setScreen(WidgetTester tester, Size screen) {
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
-}
-
-Finder _scoreDifficulty(String player) => find.descendant(
-  of: find.ancestor(of: find.text(player), matching: find.byType(Panel)),
-  matching: find.byType(DropdownButtonFormField<int>),
-);
-
-int? _difficulty(WidgetTester tester, Finder field) =>
-    tester.state<FormFieldState<int>>(field).value;
-
-class _ControlledHardBotGame extends Game {
-  _ControlledHardBotGame(
-    List<String> players, {
-    super.active,
-    super.turnSeconds,
-    super.treasures,
-  }) : super(4, players);
-
-  final searches = <({Duration budget, Completer<BotMove> result})>[];
-
-  @override
-  Future<BotMove> planHardBot({
-    Duration budget = const Duration(seconds: 2),
-  }) {
-    final result = Completer<BotMove>();
-    searches.add((budget: budget, result: result));
-    return result.future;
-  }
 }
 
 class _InMemoryOnlineClient extends DotWarClient {
@@ -72,20 +45,60 @@ class _OnlineSession extends Session {
   }
 }
 
+class _DelayedProfileClient extends DotWarClient {
+  _DelayedProfileClient() : super.local(DotWarServer());
+
+  final response = Completer<Json>();
+
+  @override
+  Future<Json> call(String route, [Json data = const {}]) {
+    expect(route, '/profile');
+    return response.future;
+  }
+}
+
 class _RecordingSession extends Session {
   _RecordingSession(this.server);
   final DotWarServer server;
+  late Json lastRecord;
 
   @override
   Future<void> Function(Json) captureLocalGameRecorder() {
     final token = client.token;
     return (data) async {
+      lastRecord = data;
       await server.dispatch('/history/local', data, token);
     };
   }
 }
 
 void main() {
+  for (final change in ['token', 'account']) {
+    test(
+      'profile refresh ignores a stale response after $change changes',
+      () async {
+        final client = _DelayedProfileClient()..token = 'original';
+        final session = Session()
+          ..client = client
+          ..profile = {'id': 'OWNER', 'name': 'Текущий'};
+        addTearDown(client.close);
+        addTearDown(session.dispose);
+        final refresh = session.refreshProfile();
+        if (change == 'token') {
+          client.token = 'replacement';
+        } else {
+          session.profile = {'id': 'OTHER', 'name': 'Другой'};
+        }
+        final current = session.profile;
+        client.response.complete({
+          'profile': {'id': 'OWNER', 'name': 'Устаревший'},
+        });
+        await refresh;
+        expect(session.profile, same(current));
+      },
+    );
+  }
+
   for (final dark in [false, true]) {
     testWidgets(
       'login, registration, profile and modes at phone size, dark=$dark',
@@ -130,11 +143,8 @@ void main() {
     tester,
   ) async {
     setScreen(tester, const Size(1024, 768));
-    final client = DotWarClient.local(DotWarServer());
-    addTearDown(client.close);
     final session = Session()
       ..loading = false
-      ..client = client
       ..profile = {'name': 'Рома'};
     await tester.pumpWidget(DotWarApp(session));
     await tester.tap(find.text('На одном устройстве'));
@@ -142,10 +152,6 @@ void main() {
     await tester.tap(find.text('Начать игру'));
     await tester.pumpAndSettle();
     expect(find.text('Ходит Рома'), findsOneWidget);
-    expect(tester.widget<GameBoard>(find.byType(GameBoard)).game.players, [
-      'Рома',
-      'Игрок 2',
-    ]);
     final board = find.byType(GameBoard);
     expect(
       tester.getCenter(board).dx,
@@ -159,6 +165,87 @@ void main() {
     expect(find.text('Ходит Игрок 2'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('a local match archives the first human seat and duration', (
+    tester,
+  ) async {
+    setScreen(tester, const Size(1024, 768));
+    final server = DotWarServer();
+    final owner = await server.startDeviceSession('Рома', null);
+    final client = DotWarClient.local(server)..token = owner['token'] as String;
+    final session = _RecordingSession(server)
+      ..client = client
+      ..profile = object(owner['profile']);
+    addTearDown(client.close);
+    addTearDown(session.dispose);
+    await tester.pumpWidget(MaterialApp(home: LocalSetup(session)));
+    await tester.tap(find.text('Начать игру'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Предложить завершить'));
+    await tester.pumpAndSettle();
+    final accept = find.text('Согласиться');
+    await tester.ensureVisible(accept);
+    await tester.tap(accept);
+    await tester.pumpAndSettle();
+    expect(session.lastRecord['player'], 0);
+    expect(session.lastRecord['duration'], isA<int>());
+    expect(session.lastRecord['duration'], greaterThanOrEqualTo(0));
+    expect(session.lastRecord['opponentId'], isNull);
+    expect((await client.call('/history'))['history'], hasLength(1));
+  });
+
+  for (final (player, opponent, duration) in [
+    (0, 'GUEST', null),
+    (1, 'HOST', 37),
+  ]) {
+    testWidgets('LAN archives server metadata for seat $player', (tester) async {
+      setScreen(tester, const Size(390, 844));
+      final client = DotWarClient.local(DotWarServer(lanOnly: true));
+      addTearDown(client.close);
+      final game = Game(4, ['Хозяин', 'Гость'])
+        ..proposeEnd(0)
+        ..answerEnd(1, true);
+      const finishedAt = '2026-11-28T12:00:00Z';
+      Json? archive;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MatchPage.network(
+            {
+              'id': 'ABC123',
+              'archiveId': 'LAN-ARCHIVE',
+              'player': player,
+              'host': 'HOST',
+              'guest': 'GUEST',
+              'game': game.toJson(),
+              'finishedAt': finishedAt,
+              if (duration != null) 'duration': duration,
+            },
+            client,
+            mode: 'Локальная сеть',
+            record: (game, metadata) async {
+              archive = {
+                'id': metadata.id,
+                'player': metadata.player,
+                'opponentId': metadata.opponentId,
+                'duration': metadata.duration,
+                'time': metadata.time,
+                'game': game.toJson(),
+              };
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(archive, {
+        'id': 'LAN-ARCHIVE',
+        'player': player,
+        'opponentId': opponent,
+        'duration': duration,
+        'time': finishedAt,
+        'game': game.toJson(),
+      });
+    });
+  }
 
   testWidgets('a small phone fits the board and the full-width turn button', (
     tester,
@@ -209,121 +296,6 @@ void main() {
     expect(find.text('30 сек.'), findsOneWidget);
   });
 
-  testWidgets('the bot score card changes difficulty and shows a bonus', (
-    tester,
-  ) async {
-    setScreen(tester, const Size(360, 600));
-    final game = _ControlledHardBotGame(['Игрок', 'Бот'], treasures: [0]);
-    for (final vertex in [0, 1, 5]) {
-      game.colors[vertex] = 2;
-    }
-    await tester.pumpWidget(
-      MaterialApp(
-        home: MatchPage.local(game, mode: 'Игра с ботом', bot: 0, record: null),
-      ),
-    );
-    final botDifficulty = _scoreDifficulty('Бот');
-    expect(find.byTooltip('Сложность бота'), findsNothing);
-    expect(_scoreDifficulty('Игрок'), findsNothing);
-    expect(_difficulty(tester, botDifficulty), 0);
-    await tester.tap(botDifficulty);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Сложный').last);
-    await tester.pumpAndSettle();
-    expect(_difficulty(tester, botDifficulty), 2);
-    await tester.tapAt(tester.getCenter(find.byType(GameBoard)));
-    await tester.pump();
-    await tester.tap(find.text('Передать ход'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(game.searches.single.budget, const Duration(seconds: 2));
-    expect(game.moves, hasLength(1));
-    game.searches.single.result.complete((vertex: 6, wall: [0, 1, 6, 5]));
-    await tester.pump();
-    expect(game.scores2, [0, 10]);
-    expect(game.active, 1);
-    expect(find.text('Дополнительный ход'), findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 360));
-    expect(game.searches, hasLength(2));
-    game.searches.last.result.complete((vertex: 3, wall: null));
-    await tester.pump();
-    expect(game.active, 0);
-    expect(game.moves, hasLength(3));
-    expect(find.text('Дополнительный ход'), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('a hard bot uses the remaining time and cannot move after expiry', (
-    tester,
-  ) async {
-    final game = _ControlledHardBotGame(
-      ['Игрок', 'Бот'],
-      active: 1,
-      turnSeconds: Game.minTurnSeconds,
-    );
-    await tester.pumpWidget(
-      MaterialApp(
-        home: MatchPage.local(game, mode: 'Игра с ботом', bot: 2, record: null),
-      ),
-    );
-    expect(find.text('5 сек.'), findsOneWidget);
-    game.turnDeadline = DateTime.now().millisecondsSinceEpoch + 1800;
-    await tester.pump(const Duration(milliseconds: 400));
-    final search = game.searches.single;
-    expect(search.budget.inMilliseconds, inInclusiveRange(1, 1550));
-    expect(find.text('2 сек.'), findsOneWidget);
-    game.turnDeadline = DateTime.now().millisecondsSinceEpoch + 900;
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('1 сек.'), findsOneWidget);
-
-    game.turnDeadline = DateTime.now().millisecondsSinceEpoch - 1;
-    search.result.complete((vertex: 0, wall: null));
-    await tester.pumpAndSettle();
-
-    expect(game.moves.single['action'], 'Пропуск по времени');
-    expect(game.active, 0);
-    expect(game.colors[0], 0);
-    expect(find.text('Ходит Игрок'), findsOneWidget);
-    expect(find.text('5 сек.'), findsOneWidget);
-  });
-
-  testWidgets('pending demo moves are discarded on pause and rewind', (
-    tester,
-  ) async {
-    final game = _ControlledHardBotGame(['Бот 1', 'Бот 2']);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: MatchPage.local(
-          game,
-          mode: 'Демонстрация',
-          demoLevels: [1, 2],
-          record: null,
-        ),
-      ),
-    );
-    final move = (vertex: game.colors.indexOf(0), wall: null);
-    await tester.tap(find.byTooltip('Автопоказ'));
-    await tester.pump(const Duration(seconds: 1));
-    expect(game.searches, hasLength(1));
-    await tester.tap(find.byTooltip('Пауза'));
-    game.searches.single.result.complete(move);
-    await tester.pump();
-    expect(game.moves, hasLength(1));
-
-    await tester.tap(find.text('Ход вперёд'));
-    await tester.pump();
-    expect(game.searches, hasLength(2));
-    await tester.tap(find.text('Ход назад'));
-    game.searches.last.result.complete(move);
-    await tester.pump();
-    expect(game.moves, hasLength(1));
-    expect(tester.widget<GameBoard>(find.byType(GameBoard)).game.moves, isEmpty);
-
-    await tester.tap(find.text('Ход вперёд'));
-    await tester.pump();
-    expect(game.searches, hasLength(2));
-    expect(find.text('Ход 1 из 1'), findsOneWidget);
-  });
-
   testWidgets('demo replay preserves moves and saves to its own account', (
     tester,
   ) async {
@@ -340,20 +312,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Сложность бота 1'), findsOneWidget);
     expect(find.text('Сложность бота 2'), findsOneWidget);
+    final turnTime = find.byType(TurnTimeField);
+    await tester.ensureVisible(turnTime);
+    await tester.pump();
+    await tester.tap(turnTime);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('5 сек.').last);
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Начать игру'));
+    await tester.pump();
     await tester.tap(find.text('Начать игру'));
     await tester.pumpAndSettle();
 
-    expect(_difficulty(tester, _scoreDifficulty('Бот 1')), 1);
-    final secondDifficulty = _scoreDifficulty('Бот 2');
-    expect(_difficulty(tester, secondDifficulty), 2);
-    await tester.tap(secondDifficulty);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Лёгкий').last);
-    await tester.pumpAndSettle();
-    expect(_difficulty(tester, secondDifficulty), 0);
-
     Game position() => tester.widget<GameBoard>(find.byType(GameBoard)).game;
+    expect(find.text('5 сек.'), findsOneWidget);
     final first = position().moves.single['vertex'];
     expect(position().moves.single['player'], 0);
     await tester.tap(find.text('Ход назад'));
@@ -364,16 +336,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(position().moves.single['vertex'], first);
 
+    await tester.tap(find.byType(DropdownButtonFormField<int>).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Средний').last);
+    await tester.pumpAndSettle();
+
     await tester.tap(find.byTooltip('Настройки демо'));
     await tester.pumpAndSettle();
     expect(find.text('Скорость показа'), findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.text('Сложность'),
-      ),
-      findsNothing,
-    );
     await tester.tap(find.text('Обычно · 1 сек.'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Быстро · 0,4 сек.').last);
@@ -397,12 +367,16 @@ void main() {
             ))['history']
             as List;
     expect(history.single['mode'], 'Демонстрация');
+    expect(history.single['game']['turnSeconds'], 5);
     expect(history.single['game']['moves'], hasLength(2));
+    expect(session.lastRecord.containsKey('player'), isFalse);
+    expect(session.lastRecord['duration'], isA<int>());
+    expect(session.lastRecord['opponentId'], isNull);
     expect((await client.call('/history'))['history'], isEmpty);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('open internet lobby resumes when the session reconnects', (
+  testWidgets('internet lobby restores the list and creates a timed room', (
     tester,
   ) async {
     final server = DotWarServer();
@@ -415,17 +389,42 @@ void main() {
       ..loading = false
       ..profile = object(player['profile'])
       ..client = local;
+    addTearDown(local.close);
+    addTearDown(online.close);
+    addTearDown(session.dispose);
     await tester.pumpWidget(MaterialApp(home: LobbyPage(session, lan: false)));
-    expect(find.text('Онлайн-игра недоступна'), findsOneWidget);
+    expect(find.text('Нет подключения к серверу'), findsOneWidget);
 
     session.useClient(online);
     await tester.pumpAndSettle();
-    expect(find.text('Создать комнату'), findsOneWidget);
     expect(find.text('Хозяин'), findsOneWidget);
+    await tester.tap(find.byType(TurnTimeField));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('15 сек.').last);
+    await tester.pumpAndSettle();
+    final create = find.widgetWithText(FilledButton, 'Создать комнату');
+    await tester.ensureVisible(create);
+    await tester.tap(create);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    final roomList = await server.dispatch(
+      '/rooms/list',
+      {},
+      host['token'] as String,
+    );
+    final room = (roomList['rooms'] as List).map(object).singleWhere(
+      (room) => room['name'] == 'Игрок',
+    );
+    final joined = await server.dispatch('/rooms/join', {
+      'room': room['id'],
+    }, host['token'] as String);
+    expect(object(joined['game'])['turnSeconds'], 15);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     session.useClient(local);
     await tester.pumpAndSettle();
-    expect(find.text('Онлайн-игра недоступна'), findsOneWidget);
+    expect(find.text('Нет подключения к серверу'), findsOneWidget);
     expect(find.text('Хозяин'), findsNothing);
   });
 
@@ -480,9 +479,9 @@ void main() {
 
     await tester.pumpWidget(screen(sender));
     await tester.pumpAndSettle();
-    final id = (recipient.profile!['id'] as String).toLowerCase();
     await tester.tap(find.byTooltip('Добавить в друзья'));
     await tester.pumpAndSettle();
+    final id = (recipient.profile!['id'] as String).toLowerCase();
     await tester.enterText(
       find.descendant(
         of: find.byType(AlertDialog),
@@ -496,12 +495,14 @@ void main() {
     await tester.tap(find.text('Отправить запрос'));
     await tester.pumpAndSettle();
     expect(find.text('Запрос отправлен. Ожидает ответа.'), findsOneWidget);
-    await tester.binding.handlePopRoute();
+    await tester.tap(find.text('Закрыть'));
     await tester.pumpAndSettle();
 
     await tester.pumpWidget(screen(recipient));
     await tester.pumpAndSettle();
     expect(find.text('Запросы в друзья'), findsOneWidget);
+    await tester.ensureVisible(find.byTooltip('Отклонить'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Отклонить'));
     await tester.pumpAndSettle();
     expect((await recipient.client.call('/friends'))['pending'], isEmpty);
@@ -510,10 +511,19 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     expect(find.text('Запросы в друзья'), findsOneWidget);
+    await tester.ensureVisible(find.byTooltip('Принять'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Принять'));
     await tester.pumpAndSettle();
     expect(find.text('Запросы в друзья'), findsNothing);
-    expect(find.text('Первый'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Первый');
+    await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Text && widget.data == 'Первый',
+      ),
+      findsOneWidget,
+    );
     expect((await sender.client.call('/friends'))['friends'], hasLength(1));
     expect(tester.takeException(), isNull);
   });

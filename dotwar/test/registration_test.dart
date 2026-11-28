@@ -42,7 +42,7 @@ void main() {
     await tester.enterText(field('Почта'), 'player@example.test');
     await tester.enterText(field('Пароль'), 'long-password');
     await tester.enterText(field('Повторите пароль'), 'long-password');
-    final submit = find.widgetWithText(FilledButton, 'Зарегистрироваться');
+    final submit = find.widgetWithText(FilledButton, 'Создать аккаунт');
     await tester.ensureVisible(submit);
     await tester.tap(submit);
     await tester.pumpAndSettle();

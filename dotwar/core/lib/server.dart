@@ -18,13 +18,34 @@ class ApiError implements Exception {
   String toString() => message;
 }
 
-String rankOf(int mmr) => switch (mmr) {
-  <= 200 => 'Рекрут',
-  <= 400 => 'Рыцарь',
-  <= 600 => 'Легенда',
-  <= 800 => 'Властелин',
-  _ => 'Титан',
-};
+const _ranks = [
+  (0, 'Рекрут'),
+  (201, 'Рыцарь'),
+  (401, 'Легенда'),
+  (601, 'Властелин'),
+  (801, 'Титан'),
+];
+const _onlineWindow = Duration(seconds: 30);
+
+int _rankIndex(int mmr) {
+  var i = _ranks.length - 1;
+  while (i > 0 && mmr < _ranks[i].$1) {
+    i--;
+  }
+  return i;
+}
+
+String rankOf(int mmr) => _ranks[_rankIndex(mmr)].$2;
+
+typedef _ProfileMatch = ({
+  Map entry,
+  List players,
+  DateTime date,
+  String mode,
+  int? player,
+  String? result,
+  String? opponentId,
+});
 
 Json object(Object? value) => Map<String, dynamic>.from(value as Map);
 
@@ -66,6 +87,14 @@ class DotWarServer {
         _sessions[entry.key] = (raw[0] as String, expiry);
       }
     }
+    for (final entry in object(data['lastActive'] ?? {}).entries) {
+      if (_accounts.containsKey(entry.key) && entry.value is int) {
+        _lastActive[entry.key] = DateTime.fromMillisecondsSinceEpoch(
+          entry.value as int,
+          isUtc: true,
+        );
+      }
+    }
   }
 
   Future<void> _save() {
@@ -75,6 +104,9 @@ class DotWarServer {
       'accounts': _accounts,
       'rooms': _rooms,
       'games': _games.map((k, v) => MapEntry(k, v.toJson())),
+      'lastActive': _lastActive.map(
+        (id, time) => MapEntry(id, time.millisecondsSinceEpoch),
+      ),
       'sessions': _sessions.map(
         (key, value) =>
             MapEntry(key, [value.$1, value.$2.millisecondsSinceEpoch]),
@@ -139,22 +171,31 @@ class DotWarServer {
     String salt,
     String hash,
     String recovery,
-  ) => {
-    'id': id,
-    'login': login,
-    'email': email,
-    'salt': salt,
-    'hash': hash,
-    'recovery': recovery,
-    'name': '',
-    'avatar': '',
-    'allowInvites': true,
-    'mmr': 100,
-    'friends': <String>[],
-    'pending': <String>[],
-    'invites': <Json>[],
-    'history': <Json>[],
-  };
+  ) {
+    final createdAt = DateTime.now().toUtc().toIso8601String();
+    return {
+      'id': id,
+      'login': login,
+      'email': email,
+      'salt': salt,
+      'hash': hash,
+      'recovery': recovery,
+      'name': '',
+      'avatar': '',
+      'bio': '',
+      'createdAt': createdAt,
+      'updatedAt': createdAt,
+      'allowInvites': true,
+      'mmr': 100,
+      'mmrHistory': <Json>[
+        {'mmr': 100, 'at': createdAt},
+      ],
+      'friends': <String>[],
+      'pending': <String>[],
+      'invites': <Json>[],
+      'history': <Json>[],
+    };
+  }
 
   Json _session(Json account) {
     final token = _code(48);
@@ -163,7 +204,7 @@ class DotWarServer {
     _sessions.removeWhere((_, session) => !session.$2.isAfter(now));
     _sessions[_digest(token)] = (id, now.add(const Duration(days: 30)));
     _lastActive[id] = now;
-    return {'token': token, 'profile': _public(account, private: true)};
+    return {'token': token, 'profile': _profile(account, now)};
   }
 
   // Called directly by the app's private on-device store. There is no HTTP
@@ -190,31 +231,224 @@ class DotWarServer {
     return id;
   }
 
-  List<Json> _rating() =>
-      _accounts.values.where((a) => a['name'] != '').toList()..sort((a, b) {
-        final order = (b['mmr'] as int).compareTo(a['mmr'] as int);
-        return order == 0
-            ? (a['id'] as String).compareTo(b['id'] as String)
-            : order;
-      });
+  int _compareRating(Json a, Json b) {
+    final order = (b['mmr'] as int).compareTo(a['mmr'] as int);
+    return order == 0
+        ? (a['id'] as String).compareTo(b['id'] as String)
+        : order;
+  }
 
-  Json _public(Json account, {bool private = false, int? place}) {
-    final id = account['id'];
+  List<Json> _rating() =>
+      _accounts.values.where((a) => a['name'] != '').toList()
+        ..sort(_compareRating);
+
+  int? _place(Json account) {
+    if (account['name'] == '') return null;
+    var place = 1;
+    for (final other in _accounts.values) {
+      if (other['name'] != '' && _compareRating(other, account) < 0) place++;
+    }
+    return place;
+  }
+
+  Json _public(Json account, {int? place}) {
     final mmr = account['mmr'] as int;
-    if (place == null && mmr > 800)
-      place = _rating().indexWhere((a) => a['id'] == id) + 1;
+    if (mmr > 800) place ??= _place(account);
     return {
-      'id': id,
+      'id': account['id'],
       'login': account['login'],
       'name': account['name'],
       'avatar': account['avatar'],
       'mmr': mmr,
       'rank': rankOf(mmr),
       if (place != null) 'place': place,
-      if (private) ...{
-        'email': account['email'],
-        'allowInvites': account['allowInvites'],
-      },
+    };
+  }
+
+  Json _profile(Json account, DateTime now) {
+    final mmr = account['mmr'] as int;
+    final rank = _rankIndex(mmr);
+    final next = rank + 1 < _ranks.length ? _ranks[rank + 1] : null;
+    final minimum = _ranks[rank].$1;
+    final place = account['hash'] == '' ? null : _place(account);
+    final lastSeen = _lastActive[account['id']];
+    return {
+      ..._public(account, place: place),
+      'username': account['name'],
+      'bio': account['bio'] ?? '',
+      'email': account['email'],
+      'allowInvites': account['allowInvites'],
+      'online': lastSeen?.isAfter(now.subtract(_onlineWindow)) ?? false,
+      'lastSeenAt': lastSeen?.toUtc().toIso8601String(),
+      'createdAt': account['createdAt'],
+      'updatedAt': account['updatedAt'],
+      'place': place,
+      'nextRank': next?.$2,
+      'rankProgress': next == null ? 1.0 : (mmr - minimum) / (next.$1 - minimum),
+      'friendsCount': (account['friends'] as List).length,
+      'mmrHistory': account['mmrHistory'] ?? const [],
+      ..._matchStats(account),
+    };
+  }
+
+  String? _matchMode(Object? mode) => switch (mode) {
+    'На одном устройстве' || 'Игра с ботом' => 'single',
+    'Локальная сеть' => 'lan',
+    'Интернет' => 'online',
+    _ => null,
+  };
+
+  int? _namedSeat(List players, Json account) {
+    for (final name in [account['name'], account['login']]) {
+      final seat = players.indexOf(name);
+      if (seat >= 0 && seat == players.lastIndexOf(name)) return seat;
+    }
+    return null;
+  }
+
+  String? _savedResult(Map game, int? player, int seats) {
+    if (player == null || game['territories'] is! List) return null;
+    final scores = List<int>.filled(seats, 0);
+    for (final territory in game['territories'] as List) {
+      if (territory is! Map ||
+          territory['player'] is! int ||
+          territory['area2'] is! int) {
+        return null;
+      }
+      final seat = territory['player'] as int;
+      final area = territory['area2'] as int;
+      if (seat < 0 || seat >= seats || area < 0) return null;
+      scores[seat] += area;
+    }
+    final own = scores[player];
+    var tied = false;
+    for (var i = 0; i < scores.length; i++) {
+      if (i == player) continue;
+      if (scores[i] > own) return 'loss';
+      if (scores[i] == own) tied = true;
+    }
+    return tied ? 'draw' : 'win';
+  }
+
+  _ProfileMatch? _profileMatch(Object? raw, Json account) {
+    if (raw is! Map ||
+        raw['id'] is! String ||
+        raw['time'] is! String ||
+        raw['game'] is! Map) {
+      return null;
+    }
+    final mode = _matchMode(raw['mode']); // Demos have no human participant.
+    final date = DateTime.tryParse(raw['time'] as String);
+    final game = raw['game'] as Map;
+    final players = game['players'];
+    if (mode == null ||
+        date == null ||
+        game['finished'] != true ||
+        players is! List ||
+        players.length < 2 ||
+        players.length > 3) {
+      return null;
+    }
+    int? player;
+    var opponentId = raw['opponentId'] is String
+        ? raw['opponentId'] as String
+        : null;
+    if (raw['player'] case final int seat
+        when seat >= 0 && seat < players.length) {
+      player = seat;
+    } else if (mode == 'online') {
+      // Legacy official entries identify the seat in the persisted room.
+      // Local uploads on older servers could set mode but never set rated.
+      final room = _rooms[raw['id']];
+      final id = account['id'];
+      if (room != null && room['host'] == id) {
+        player = 0;
+        opponentId = room['guest'] as String?;
+      } else if (room != null && room['guest'] == id) {
+        player = 1;
+        opponentId = room['host'] as String?;
+      } else if (raw['rated'] == true) {
+        player = _namedSeat(players, account);
+      } else {
+        return null;
+      }
+    } else {
+      player = mode == 'single' ? 0 : _namedSeat(players, account);
+    }
+    return (
+      entry: raw,
+      players: players,
+      date: date,
+      mode: mode,
+      player: player,
+      result:
+          raw['result'] as String? ?? _savedResult(game, player, players.length),
+      opponentId: opponentId,
+    );
+  }
+
+  Json _recentMatch(_ProfileMatch match) {
+    final player = match.player;
+    final entry = match.entry;
+    return {
+      'id': entry['id'],
+      'opponent': player == null
+          ? null
+          : [
+              for (var i = 0; i < match.players.length; i++)
+                if (i != player) match.players[i],
+            ].join(' · '),
+      'opponentId': match.opponentId,
+      'opponentAvatar': match.mode == 'online'
+          ? (_accounts[match.opponentId]?['avatar'] ?? '')
+          : '',
+      'result': match.result,
+      'mode': match.mode,
+      'date': entry['time'],
+      'mmrChange': entry['rated'] == true ? entry['delta'] : null,
+      'boardSize': (entry['game'] as Map)['size'],
+      'duration': entry['duration'],
+    };
+  }
+
+  Json _matchStats(Json account) {
+    final matches = <_ProfileMatch>[
+      for (final entry in _history(account))
+        if (_profileMatch(entry, account) case final match?) match,
+    ]..sort((a, b) => a.date.compareTo(b.date));
+    final counts = {'single': 0, 'lan': 0, 'online': 0};
+    var wins = 0, losses = 0, draws = 0, streak = 0, best = 0;
+    for (final match in matches) {
+      counts[match.mode] = counts[match.mode]! + 1;
+      switch (match.result) {
+        case 'win':
+          wins++;
+          streak++;
+          best = max(best, streak);
+        case 'loss':
+          losses++;
+          streak = 0;
+        case 'draw':
+          draws++;
+          streak = 0;
+        default:
+          // An unknown legacy result cannot prove two wins were consecutive.
+          streak = 0;
+      }
+    }
+    return {
+      'gamesPlayed': matches.length,
+      'wins': wins,
+      'losses': losses,
+      'draws': draws,
+      'winRate': matches.isEmpty ? 0.0 : wins * 100 / matches.length,
+      'currentStreak': streak,
+      'bestStreak': best,
+      'gamesByMode': counts,
+      'recentMatches': [
+        for (var i = matches.length - 1; i >= max(0, matches.length - 5); i--)
+          _recentMatch(matches[i]),
+      ],
     };
   }
 
@@ -294,6 +528,7 @@ class DotWarServer {
       'delta': room['delta'],
       if (room['archiveId'] != null) 'archiveId': room['archiveId'],
       if (room['finishedAt'] != null) 'finishedAt': room['finishedAt'],
+      if (room['finishedAt'] != null) 'duration': room['duration'],
       'serverTime': DateTime.now().millisecondsSinceEpoch,
     },
   };
@@ -326,27 +561,49 @@ class DotWarServer {
     if (room['delta'] != null) return;
     final ids = [room['host'] as String, room['guest'] as String];
     final delta = <int>[0, 0];
-    if (room['rated'] == true && game.winners.length == 1) {
-      final winner = game.winners.single;
+    final rated = room['rated'] == true;
+    final winners = game.winners;
+    if (rated && winners.length == 1) {
+      final winner = winners.single;
       delta[winner] = 25;
       delta[1 - winner] = -25;
     }
     room['delta'] = delta;
-    final finishedAt = DateTime.now().toUtc().toIso8601String();
+    final finished = DateTime.now().toUtc();
+    final finishedAt = finished.toIso8601String();
+    final started = room['startedAt'] as int?;
+    final duration = started == null
+        ? null
+        : max(0, (finished.millisecondsSinceEpoch - started) ~/ 1000);
     room['finishedAt'] = finishedAt;
+    room['duration'] = duration;
     final snapshot = game.toJson();
     for (var i = 0; i < ids.length; i++) {
       final account = _accounts[ids[i]]!;
       final previous = account['mmr'] as int;
       account['mmr'] = max(0, previous + delta[i]);
       delta[i] = (account['mmr'] as int) - previous;
+      if (rated) {
+        final points = account.putIfAbsent('mmrHistory', () => <Json>[]) as List;
+        points.add({'mmr': account['mmr'], 'at': finishedAt});
+      }
       final history = _history(account);
+      final id = room['archiveId'] ?? room['id'];
+      history.removeWhere((entry) => entry['id'] == id);
       history.insert(0, {
-        'id': room['archiveId'] ?? room['id'],
+        'id': id,
         'time': finishedAt,
-        'rated': room['rated'],
+        'rated': rated,
         'delta': delta[i],
         'mode': lanOnly ? 'Локальная сеть' : 'Интернет',
+        'player': i,
+        'opponentId': ids[1 - i],
+        'result': !winners.contains(i)
+            ? 'loss'
+            : winners.length == 1
+            ? 'win'
+            : 'draw',
+        'duration': duration,
         'game': snapshot,
       });
     }
@@ -451,7 +708,7 @@ class DotWarServer {
       throw const ApiError('Маршрут недоступен', 404);
     switch (route) {
       case '/profile':
-        return {'profile': _public(account, private: true)};
+        return {'profile': _profile(account, now)};
       case '/logout':
         _sessions.remove(_digest(token!));
         await _save();
@@ -474,13 +731,19 @@ class DotWarServer {
             throw const ApiError('Недопустимое изображение');
           }
         }
+        final bio = data.containsKey('bio') ? _text(data, 'bio', max: 320) : null;
+        if (bio != null && bio.runes.length > 160) {
+          throw const ApiError('Описание должно содержать до 160 символов');
+        }
         account.addAll({
           'name': name,
           'avatar': avatar,
+          if (bio != null) 'bio': bio,
           'allowInvites': data['allowInvites'] == true,
+          'updatedAt': now.toUtc().toIso8601String(),
         });
         await _save();
-        return {'profile': _public(account, private: true)};
+        return {'profile': _profile(account, now)};
       case '/rating':
         final ranked = _rating().take(100).toList();
         return {
@@ -497,24 +760,51 @@ class DotWarServer {
           throw const ApiError('Партия ещё не закончена');
         final history = _history(account, localHistoryOwner);
         final mode = _text(data, 'mode', max: 40);
+        final matchMode = _matchMode(mode);
+        if (matchMode == 'online' || matchMode == null && mode != 'Демонстрация') {
+          throw const ApiError('Недопустимый режим для локального архива');
+        }
         final id = _text(data, 'id', max: 30);
         if (!history.any((item) => item['id'] == id)) {
           final time = data['time'] == null
               ? null
               : DateTime.tryParse(_text(data, 'time', max: 40));
+          final players = game['players'];
+          final player = data['player'];
+          final duration = data['duration'];
+          if (player != null &&
+              (player is! int ||
+                  players is! List ||
+                  players.length < 2 ||
+                  players.length > 3 ||
+                  player < 0 ||
+                  player >= players.length)) {
+            throw const ApiError('Неизвестный участник партии');
+          }
+          if (duration != null && (duration is! int || duration < 0)) {
+            throw const ApiError('Некорректная продолжительность партии');
+          }
+          final result = player is int && players is List
+              ? _savedResult(game, player, players.length)
+              : null;
           history.insert(0, {
             'id': id,
             'time': (time ?? DateTime.now()).toUtc().toIso8601String(),
             'rated': false,
             'delta': 0,
             'mode': mode,
+            if (player != null) 'player': player,
+            if (result != null) 'result': result,
+            if (duration != null) 'duration': duration,
+            if (matchMode == 'lan' && data['opponentId'] != null)
+              'opponentId': _text(data, 'opponentId', max: 40),
             'game': game,
           });
           await _save();
         }
         return {};
       case '/friends':
-        final onlineSince = now.subtract(const Duration(seconds: 30));
+        final onlineSince = now.subtract(_onlineWindow);
         return {
           'friends': (account['friends'] as List)
               .map(
@@ -648,6 +938,7 @@ class DotWarServer {
             (room['private'] == true && room['invited'] != me))
           throw const ApiError('К этой игре нельзя присоединиться', 409);
         room['guest'] = me;
+        room['startedAt'] = now.millisecondsSinceEpoch;
         room['version'] = 1;
         final host = _accounts[room['host']]!;
         String display(Json a) => (a['name'] as String).isEmpty

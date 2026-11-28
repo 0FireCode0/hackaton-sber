@@ -225,7 +225,7 @@ class _AuthPageState extends State<AuthPage> {
         _busy
             ? 'Подождите…'
             : register
-            ? 'Зарегистрироваться'
+            ? 'Создать аккаунт'
             : recover
             ? 'Изменить пароль'
             : 'Войти',
@@ -299,12 +299,15 @@ class _ProfileFormState extends State<ProfileForm> {
   late final TextEditingController _name = TextEditingController(
     text: widget.session.label,
   );
+  late final _initialBio = widget.session.profile?['bio'] as String? ?? '';
+  late final _bio = TextEditingController(text: _initialBio);
   late bool _invites = widget.session.profile?['allowInvites'] == true;
   late String _avatar = widget.session.profile?['avatar'] as String? ?? '';
   bool _busy = false;
   @override
   void dispose() {
     _name.dispose();
+    _bio.dispose();
     super.dispose();
   }
 
@@ -338,9 +341,19 @@ class _ProfileFormState extends State<ProfileForm> {
 
   Future<void> _save() async {
     if (_busy) return;
+    final bio = _bio.text.trim();
+    if (bio.runes.length > 160) {
+      toast(context, 'Введите описание до 160 символов');
+      return;
+    }
     setState(() => _busy = true);
     try {
-      await widget.session.saveProfile(_name.text, _avatar, _invites);
+      await widget.session.saveProfile(
+        _name.text,
+        _avatar,
+        _invites,
+        bio: bio == _initialBio ? null : bio,
+      );
       if (mounted && !widget.setup) Navigator.pop(context);
     } catch (e) {
       if (mounted) toast(context, e);
@@ -441,6 +454,16 @@ class _ProfileFormState extends State<ProfileForm> {
               style: TextStyle(color: p.muted, fontSize: desktop ? 14 : 12),
             ),
           ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      TextField(
+        controller: _bio,
+        maxLength: 160,
+        maxLines: 2,
+        decoration: const InputDecoration(
+          hintText: 'О себе',
+          prefixIcon: Icon(Icons.notes_rounded),
         ),
       ),
       ListenableBuilder(

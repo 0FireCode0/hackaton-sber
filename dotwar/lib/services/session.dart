@@ -290,27 +290,53 @@ class Session extends ChangeNotifier {
   Future<void> saveProfile(
     String name,
     String avatar,
-    bool allowInvites,
-  ) async {
+    bool allowInvites, {
+    String? bio,
+  }) async {
     final target = client;
+    final token = target.token;
+    final Object? accountId = profile?['id'];
     final response = await target.call('/profile/save', {
       'name': name,
       'avatar': avatar,
       'allowInvites': allowInvites,
+      'bio': ?bio,
     });
-    if (client != target) return;
+    if (!_isCurrentAccount(target, token, accountId)) return;
     profile = object(response['profile']);
     _rememberName();
     await _persist();
     _notify();
   }
 
+  bool _isCurrentAccount(
+    DotWarClient target,
+    String? token,
+    Object? accountId,
+  ) =>
+      !_disposed &&
+      identical(client, target) &&
+      target.token == token &&
+      profile?['id'] == accountId;
+
   Future<void> refreshProfile() async {
+    if (_disposed) return;
     final target = client;
+    final token = target.token;
+    final Object? accountId = profile?['id'];
     final response = await target.call('/profile');
-    if (client == target) {
-      profile = object(response['profile']);
-      _notify();
+    if (!_isCurrentAccount(target, token, accountId)) return;
+    final updated = object(response['profile']);
+    if (accountId != null && updated['id'] != accountId) return;
+    profile = updated;
+    _notify();
+  }
+
+  Future<void> _refreshAfterHistoryWrite() async {
+    try {
+      await refreshProfile();
+    } catch (_) {
+      // The match is already saved; the profile can refresh when opened.
     }
   }
 
@@ -336,16 +362,29 @@ class Session extends ChangeNotifier {
           .toList();
 
   Future<void> _uploadHistory(String owner, Iterable<Json> records) async {
+    final remote = _historyRemote(owner);
+    if (remote == null) return;
+    final token = remote.token;
+    final Object? accountId = profile?['id'];
+    var uploaded = false;
     for (final record in records) {
-      final remote = _historyRemote(owner);
-      if (remote == null) return;
+      if (_historyRemote(owner) != remote ||
+          !_isCurrentAccount(remote, token, accountId)) {
+        break;
+      }
       try {
         await remote.call('/history/local', record);
+        uploaded = true;
       } on ApiError catch (error) {
         // These games are already durable on this device. Reconcile again when
         // the account reconnects or its history is read.
-        if (error.status == 401 || error.status >= 500) return;
+        if (error.status == 401 || error.status >= 500) break;
       }
+    }
+    if (uploaded &&
+        _historyRemote(owner) == remote &&
+        _isCurrentAccount(remote, token, accountId)) {
+      await _refreshAfterHistoryWrite();
     }
   }
 
@@ -425,16 +464,21 @@ class Session extends ChangeNotifier {
 
   Future<void> Function(Json) captureLocalGameRecorder() {
     final owner = _historyOwner;
-    return (data) => _recordLocalGame(data, owner);
+    final Object? accountId = profile?['id'];
+    return (data) => _recordLocalGame(data, owner, accountId);
   }
 
-  Future<void> _recordLocalGame(Json data, String? owner) async {
+  Future<void> _recordLocalGame(Json data, String? owner, Object? accountId) async {
     final record = {
       ...data,
       'time': data['time'] ?? DateTime.now().toUtc().toIso8601String(),
     };
     await _callDeviceHistory('/history/local', record, owner);
-    if (owner != null) await _uploadHistory(owner, [record]);
+    if (owner != null) {
+      await _uploadHistory(owner, [record]);
+    } else if (!_disposed && client == _device && profile?['id'] == accountId) {
+      await _refreshAfterHistoryWrite();
+    }
   }
 
   Future<void> logout() async {

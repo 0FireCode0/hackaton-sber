@@ -4,6 +4,11 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+const modeHeaderGradient = LinearGradient(
+  colors: [Color(0xff261d22), Color(0xff572831)],
+);
+const modeHeaderForeground = Color(0xfffff5f0);
+
 class Palette {
   const Palette(this.dark);
   final bool dark;
@@ -238,7 +243,11 @@ class ActionButton extends StatelessWidget {
         EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       ),
       textStyle: WidgetStatePropertyAll(
-        TextStyle(fontSize: secondary ? 15 : 18, fontWeight: FontWeight.w700),
+        TextStyle(
+          fontFamily: Theme.of(context).textTheme.labelLarge?.fontFamily,
+          fontSize: secondary ? 15 : 18,
+          fontWeight: FontWeight.w700,
+        ),
       ),
     );
     return SizedBox(
@@ -247,9 +256,13 @@ class ActionButton extends StatelessWidget {
           ? OutlinedButton(
               onPressed: action,
               style: style.copyWith(
-                foregroundColor: isDestructive
-                    ? WidgetStatePropertyAll(palette.red)
-                    : WidgetStatePropertyAll(palette.ink),
+                foregroundColor: WidgetStateProperty.resolveWith(
+                  (states) => states.contains(WidgetState.disabled)
+                      ? palette.muted
+                      : isDestructive
+                      ? palette.red
+                      : palette.ink,
+                ),
                 side: WidgetStatePropertyAll(
                   BorderSide(color: palette.line, width: 1.2),
                 ),

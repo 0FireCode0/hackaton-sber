@@ -88,7 +88,7 @@ void main() {
     expect(find.byType(TerritoryBanner), findsOneWidget);
     expect(find.text(email), findsOneWidget);
 
-    await session.saveProfile('Игрок 1', avatar, true);
+    await session.saveProfile('Игрок 1', avatar, true, bio: 'Старое описание');
     await tester.pumpAndSettle();
     tester.state<NavigatorState>(find.byType(Navigator)).push<void>(
       MaterialPageRoute(builder: (_) => ProfileForm(session)),
@@ -97,11 +97,17 @@ void main() {
 
     final photo = find.byType(Avatar);
     final nickname = _field('Никнейм');
+    final bio = _field('О себе');
     final invites = find.byType(Switch);
     expect(find.byType(DesktopEntry), findsOneWidget);
     expect(find.byType(TerritoryBanner), findsNothing);
     expect(tester.getSize(photo), const Size.square(104));
+    expect(tester.widget<TextField>(bio).controller!.text, 'Старое описание');
     await tester.enterText(nickname, 'Новый ник');
+    await tester.enterText(bio, 'б' * 161);
+    expect(tester.widget<TextField>(bio).controller!.text.length, 160);
+    const newBio = 'Играю по вечерам.';
+    await tester.enterText(bio, newBio);
     await tester.tap(invites);
     await tester.pumpAndSettle();
 
@@ -113,6 +119,7 @@ void main() {
     expect(tester.getSize(photo), const Size.square(94));
     expect(tester.widget<Avatar>(photo).value, avatar);
     expect(tester.widget<TextField>(nickname).controller!.text, 'Новый ник');
+    expect(tester.widget<TextField>(bio).controller!.text, newBio);
     expect(tester.widget<Switch>(invites).value, isFalse);
 
     final save = find.widgetWithText(FilledButton, 'Сохранить');
@@ -120,21 +127,23 @@ void main() {
       save,
       80,
       scrollable: find.byWidgetPredicate(
-        (widget) => widget is Scrollable && widget.axisDirection == AxisDirection.down,
-      ),
+        (widget) =>
+            widget is Scrollable && widget.axisDirection == AxisDirection.down,
+      ).first,
     );
     await tester.tap(save);
     await tester.pumpAndSettle();
     expect(find.byType(ProfileForm), findsNothing);
     final profile = object((await client.call('/profile'))['profile']);
     expect(profile['name'], 'Новый ник');
+    expect(profile['bio'], newBio);
     expect(profile['allowInvites'], isFalse);
     expect(profile['avatar'], avatar);
     expect(profile['email'], email);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('home switches between the phone dock and desktop modes', (
+  testWidgets('home adapts its navigation and game modes to tablet rotation', (
     tester,
   ) async {
     final session = await _deviceSession();
@@ -155,6 +164,17 @@ void main() {
     expect(find.byType(TerritoryBanner), findsOneWidget);
     expect(find.text('Режимы игры'), findsOneWidget);
     expect(find.text('Через интернет'), findsOneWidget);
+
+    tester.view.physicalSize = const Size(600, 860);
+    await tester.pumpAndSettle();
+    final banner = find.byType(TerritoryBanner);
+    final contacts = find.byTooltip('Контакты');
+    expect(find.byType(GameDock), findsNothing);
+    expect(find.text('Через интернет'), findsOneWidget);
+    expect(
+      tester.getBottomLeft(contacts).dy,
+      lessThan(tester.getTopLeft(banner).dy),
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -206,8 +226,16 @@ void main() {
     await tester.tap(find.text('На одном устройстве'));
     await tester.pumpAndSettle();
     expect(find.byType(DesktopColumns), findsOneWidget);
+
+    tester.view.physicalSize = const Size(600, 860);
+    await tester.pumpAndSettle();
+    final rules = find.text('Правила партии');
+    final players = find.text('Игроки');
+    expect(tester.getTopLeft(rules).dx, tester.getTopLeft(players).dx);
+    expect(tester.getCenter(rules).dy, lessThan(tester.getCenter(players).dy));
     final start = find.text('Начать игру');
     await tester.ensureVisible(start);
+    await tester.pump();
     await tester.tap(start);
     await tester.pumpAndSettle();
 
@@ -215,7 +243,8 @@ void main() {
     final pass = find.text('Передать ход');
     final game = tester.widget<GameBoard>(board).game;
     expect(game.players, ['Игрок 1', 'Игрок 2']);
-    expect(tester.getCenter(board).dx, lessThan(tester.getCenter(pass).dx));
+    expect(find.text('Счёт партии'), findsOneWidget);
+    expect(tester.getBottomLeft(board).dy, lessThan(tester.getTopLeft(pass).dy));
     await tester.tap(board);
     await tester.pumpAndSettle();
     final vertex = game.placed;
@@ -224,6 +253,10 @@ void main() {
       find.text('Можно перенести точку на другое свободное пересечение.'),
       findsOneWidget,
     );
+
+    tester.view.physicalSize = const Size(860, 600);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(board).dx, lessThan(tester.getCenter(pass).dx));
 
     tester.view.physicalSize = const Size(390, 780);
     await tester.pumpAndSettle();
@@ -263,11 +296,17 @@ class _MemorySession extends Session {
   }
 
   @override
-  Future<void> saveProfile(String name, String avatar, bool allowInvites) async {
+  Future<void> saveProfile(
+    String name,
+    String avatar,
+    bool allowInvites, {
+    String? bio,
+  }) async {
     final response = await client.call('/profile/save', {
       'name': name,
       'avatar': avatar,
       'allowInvites': allowInvites,
+      'bio': ?bio,
     });
     profile = object(response['profile']);
     notifyListeners();

@@ -5,6 +5,8 @@ import 'package:dotwar_core/server.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter/foundation.dart';
 import '../services/session.dart';
 import 'auth.dart';
 import 'design.dart';
@@ -143,64 +145,111 @@ class _DesktopHome extends StatelessWidget {
   final Session session;
   final ValueChanged<int> navigate, openMode;
 
+  static const _destinations = [
+    (Icons.grid_view_rounded, 'Играть', null),
+    (Icons.people_outline, 'Контакты', 1),
+    (Icons.emoji_events_outlined, 'Рейтинг', 3),
+    (Icons.settings_outlined, 'Настройки', 4),
+  ];
+
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(context);
+    final portrait = isPortraitTabletLayout(context);
+    final content = DesktopBody(
+      maxWidth: 1190,
+      child: desktopStack([
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Играть',
+                style: TextStyle(
+                  fontSize: 27,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -.7,
+                ),
+              ),
+            ),
+            IconButton.outlined(
+              tooltip: p.dark ? 'Светлая тема' : 'Тёмная тема',
+              onPressed: session.toggleTheme,
+              icon: Icon(
+                p.dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+                size: 20,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        const TerritoryBanner(),
+        const SizedBox(height: 23),
+        const Text(
+          'Режимы игры',
+          style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+        ),
+        const SizedBox(height: 12),
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (index, mode) in _gameModes.indexed) ...[
+                if (index > 0) const SizedBox(width: 12),
+                Expanded(child: _modeCard(context, index, mode)),
+              ],
+            ],
+          ),
+        ),
+      ]),
+    );
     return Scaffold(
       body: SafeArea(
+        child: Flex(
+          direction: portrait ? Axis.vertical : Axis.horizontal,
+          children: portrait
+              ? [
+                  _topBar(context),
+                  Divider(height: 1, thickness: 1, color: p.line),
+                  Expanded(child: content),
+                ]
+              : [
+                  SizedBox(width: 218, child: _sidebar(context)),
+                  VerticalDivider(width: 1, thickness: 1, color: p.line),
+                  Expanded(child: content),
+                ],
+        ),
+      ),
+    );
+  }
+
+  Widget _topBar(BuildContext context) {
+    final p = Palette.of(context);
+    return Material(
+      color: p.dark ? const Color(0xff211f1f) : Colors.white,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
         child: Row(
           children: [
-            SizedBox(width: 218, child: _sidebar(context)),
-            VerticalDivider(width: 1, thickness: 1, color: p.line),
-            Expanded(
-              child: DesktopBody(
-                maxWidth: 1190,
-                child: desktopStack([
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Играть',
-                          style: TextStyle(
-                            fontSize: 27,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -.7,
-                          ),
-                        ),
-                      ),
-                      IconButton.outlined(
-                        tooltip: p.dark ? 'Светлая тема' : 'Тёмная тема',
-                        onPressed: session.toggleTheme,
-                        icon: Icon(
-                          p.dark
-                              ? Icons.light_mode_outlined
-                              : Icons.dark_mode_outlined,
-                          size: 20,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  const TerritoryBanner(),
-                  const SizedBox(height: 23),
-                  const Text(
-                    'Режимы игры',
-                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 12),
-                  IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (final (index, mode) in _gameModes.indexed) ...[
-                          if (index > 0) const SizedBox(width: 12),
-                          Expanded(child: _modeCard(context, index, mode)),
-                        ],
-                      ],
-                    ),
-                  ),
-                ]),
+            const Expanded(child: Brand()),
+            for (final (icon, label, index) in _destinations)
+              if (index != null)
+                IconButton(
+                  tooltip: label,
+                  icon: Icon(icon),
+                  onPressed: () => navigate(index),
+                ),
+            IconButton(
+              tooltip: 'Профиль',
+              onPressed: () => navigate(0),
+              icon: Avatar(
+                value: session.profile?['avatar'] as String? ?? '',
+                size: 30,
               ),
+            ),
+            IconButton(
+              tooltip: 'Выйти из аккаунта',
+              onPressed: () => _confirmLogout(context, session),
+              icon: Icon(Icons.logout_rounded, color: p.red),
             ),
           ],
         ),
@@ -227,23 +276,10 @@ class _DesktopHome extends StatelessWidget {
                     child: Brand(),
                   ),
                   const SizedBox(height: 24),
-                  _destination(context, Icons.grid_view_rounded, 'Играть'),
-                  const SizedBox(height: 4),
-                  _destination(context, Icons.people_outline, 'Контакты', 1),
-                  const SizedBox(height: 4),
-                  _destination(
-                    context,
-                    Icons.emoji_events_outlined,
-                    'Рейтинг',
-                    3,
-                  ),
-                  const SizedBox(height: 4),
-                  _destination(
-                    context,
-                    Icons.settings_outlined,
-                    'Настройки',
-                    4,
-                  ),
+                  for (final (icon, label, index) in _destinations) ...[
+                    if (index != null) const SizedBox(height: 4),
+                    _destination(context, icon, label, index),
+                  ],
                   const Spacer(),
                   const SizedBox(height: 16),
                   const Divider(height: 13),
@@ -487,38 +523,162 @@ class SettingsPage extends StatelessWidget {
 
   final Session session;
 
+  static const _defaults = <String, bool>{
+    'sound': true,
+    'vibration': true,
+    'confirmMove': false,
+    'lastMove': true,
+    'coordinates': false,
+  };
+
+  static final revision = ValueNotifier<int>(0);
+
+  static SharedPreferences? _prefs;
+
+  static final _initialization = init();
+
   static final _packageInfo = PackageInfo.fromPlatform();
 
+  static Future<void> init() async {
+    _prefs ??= await SharedPreferences.getInstance();
+  }
+
+  static bool get sound => _get('sound');
+  static bool get vibration => _get('vibration');
+  static bool get confirmMove => _get('confirmMove');
+  static bool get lastMove => _get('lastMove');
+  static bool get coordinates => _get('coordinates');
+
+  static bool _get(String key) =>
+      _prefs?.getBool('settings.$key') ?? _defaults[key] ?? false;
+
+  Future<void> _set(BuildContext context, String key, bool value) async {
+    try {
+      await _initialization;
+
+      if (!await _prefs!.setBool('settings.$key', value)) {
+        throw StateError('Save failed');
+      }
+
+      revision.value++;
+    } catch (_) {
+      if (context.mounted) {
+        toast(context, 'Не удалось сохранить настройку');
+      }
+    }
+  }
+
+  static Future<void> moveFeedback() async {
+    await _initialization;
+
+    final mobile =
+        defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS;
+
+    if (sound) {
+      await SystemSound.play(SystemSoundType.click);
+    }
+
+    if (mobile && vibration) {
+      await HapticFeedback.selectionClick();
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: session,
-    builder: (context, _) {
-      final appearance = _appearance(context);
-      final application = _application(context);
-      final desktop = isDesktopLayout(context);
-      return Scaffold(
-        backgroundColor: Palette.of(context).bg,
-        appBar: AppBar(centerTitle: true, title: const Text('Настройки')),
-        body: PageBody(
-          fill: false,
-          maxWidth: desktop ? 1000 : 550,
-          children: [
-            if (desktop)
-              DesktopColumns(primary: appearance, secondary: application)
-            else ...[
-              appearance,
-              const SizedBox(height: 26),
-              application,
-            ],
-            const SizedBox(height: 26),
-            _management(context),
-            const SizedBox(height: 36),
-            _footer(context),
-          ],
-        ),
-      );
-    },
-  );
+  Widget build(BuildContext context) {
+    final mobile =
+        defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS;
+
+    return ListenableBuilder(
+      listenable: Listenable.merge([session, revision]),
+      builder: (context, _) {
+        final p = Palette.of(context);
+
+        return Scaffold(
+          backgroundColor: p.bg,
+          appBar: AppBar(
+            centerTitle: true,
+            title: const Text(
+              'Настройки',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700),
+            ),
+          ),
+          body: FutureBuilder<void>(
+            future: _initialization,
+            builder: (context, snapshot) {
+              if (snapshot.hasError) {
+                return const Center(
+                  child: Text('Не удалось загрузить настройки'),
+                );
+              }
+
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const Center(child: CircularProgressIndicator());
+              }
+
+              return SafeArea(
+                top: false,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final portrait = isPortraitTabletLayout(context);
+                    final desktop = constraints.maxWidth >= 850 || portrait;
+
+                    return SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(
+                        desktop ? 32 : 16,
+                        8,
+                        desktop ? 32 : 16,
+                        30,
+                      ),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 1000),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (desktop && !portrait)
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(child: _appearance(context)),
+                                    const SizedBox(width: 22),
+                                    Expanded(child: _game(context)),
+                                  ],
+                                )
+                              else ...[
+                                _appearance(context),
+                                const SizedBox(height: 26),
+                                _game(context),
+                              ],
+
+                              if (mobile) ...[
+                                const SizedBox(height: 26),
+                                _feedback(context),
+                              ],
+
+                              const SizedBox(height: 26),
+                              _application(context),
+
+                              const SizedBox(height: 26),
+                              _management(context),
+
+                              const SizedBox(height: 36),
+                              _footer(context),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              );
+            },
+          ),
+        );
+      },
+    );
+  }
 
   // ──────────────────────────────────────────
   // ОФОРМЛЕНИЕ
@@ -560,10 +720,7 @@ class SettingsPage extends StatelessWidget {
                 ? p.red.withValues(alpha: .045)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(15),
-            border: Border.all(
-              color: selected ? p.red : p.line,
-              width: 1.4,
-            ),
+            border: Border.all(color: selected ? p.red : p.line, width: 1.4),
           ),
           child: Column(
             children: [
@@ -588,7 +745,7 @@ class SettingsPage extends StatelessWidget {
                         const SizedBox(width: 4),
                         Expanded(
                           child: Text(
-                            'DotWar',
+                            'DotVar',
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: preview.ink,
@@ -649,11 +806,7 @@ class SettingsPage extends StatelessWidget {
                           Icons.settings_outlined,
                         ])
                           Expanded(
-                            child: Icon(
-                              icon,
-                              size: 12,
-                              color: preview.muted,
-                            ),
+                            child: Icon(icon, size: 12, color: preview.muted),
                           ),
                       ],
                     ),
@@ -664,9 +817,7 @@ class SettingsPage extends StatelessWidget {
               Row(
                 children: [
                   Icon(
-                    dark
-                        ? Icons.dark_mode_outlined
-                        : Icons.light_mode_outlined,
+                    dark ? Icons.dark_mode_outlined : Icons.light_mode_outlined,
                     size: 17,
                     color: selected ? p.red : p.muted,
                   ),
@@ -699,6 +850,76 @@ class SettingsPage extends StatelessWidget {
   }
 
   // ──────────────────────────────────────────
+  // ЗВУК И ВИБРАЦИЯ
+  // ──────────────────────────────────────────
+
+  Widget _feedback(BuildContext context) {
+    return _section(context, 'Звук и вибрация', [
+      _row(
+        context,
+        icon: Icons.volume_up_outlined,
+        title: 'Звуковые эффекты',
+        subtitle: 'Звуковое сопровождение игры',
+        value: sound,
+        onChanged: (value) async {
+          await _set(context, 'sound', value);
+
+          if (value && sound) {
+            await SystemSound.play(SystemSoundType.click);
+          }
+        },
+      ),
+      _row(
+        context,
+        icon: Icons.vibration_rounded,
+        title: 'Вибрация',
+        subtitle: 'Тактильный отклик при постановке точки',
+        value: vibration,
+        onChanged: (value) async {
+          await _set(context, 'vibration', value);
+
+          if (value && vibration) {
+            await HapticFeedback.selectionClick();
+          }
+        },
+      ),
+    ]);
+  }
+
+  // ──────────────────────────────────────────
+  // ИГРОВОЙ ПРОЦЕСС
+  // ──────────────────────────────────────────
+
+  Widget _game(BuildContext context) {
+    return _section(context, 'Игровой процесс', [
+      _row(
+        context,
+        icon: Icons.touch_app_outlined,
+        title: 'Подтверждение хода',
+        subtitle: 'Защита от случайных нажатий',
+        value: confirmMove,
+        onChanged: (value) => _set(context, 'confirmMove', value),
+      ),
+      _row(
+        context,
+        icon: Icons.my_location_rounded,
+        title: 'Выделение последнего хода',
+        subtitle: 'Отмечать последнюю поставленную точку',
+        value: lastMove,
+        onChanged: (value) => _set(context, 'lastMove', value),
+      ),
+      _row(
+        context,
+        icon: Icons.grid_on_rounded,
+        title: 'Координаты поля',
+        subtitle: 'Нумерация строк и столбцов',
+        value: coordinates,
+        onChanged: (value) => _set(context, 'coordinates', value),
+      ),
+    ]);
+  }
+
+  // ──────────────────────────────────────────
   // ПРИЛОЖЕНИЕ
   // ──────────────────────────────────────────
 
@@ -709,9 +930,7 @@ class SettingsPage extends StatelessWidget {
         final info = snapshot.data;
 
         final version = info == null
-            ? null
-            : info.buildNumber.isEmpty
-            ? info.version
+            ? '—'
             : '${info.version} (${info.buildNumber})';
 
         return _section(context, 'Приложение', [
@@ -719,18 +938,18 @@ class SettingsPage extends StatelessWidget {
             context,
             icon: Icons.info_outline_rounded,
             title: 'О приложении',
-            subtitle: 'Информация о DotWar',
+            subtitle: 'Информация о DotVar',
             onTap: () => showAboutDialog(
               context: context,
-              applicationName: 'DotWar',
+              applicationName: 'DotVar',
               applicationVersion: version,
               applicationIcon: const Mark(size: 48),
               children: const [
                 SizedBox(height: 16),
                 Text(
                   'Стратегическая игра о захвате территорий. '
-                      'Играйте с друзьями, побеждайте '
-                      'и поднимайтесь в рейтинге.',
+                  'Играйте с друзьями, побеждайте '
+                  'и поднимайтесь в рейтинге.',
                 ),
               ],
             ),
@@ -742,25 +961,24 @@ class SettingsPage extends StatelessWidget {
             subtitle: 'Стороннее программное обеспечение',
             onTap: () => showLicensePage(
               context: context,
-              applicationName: 'DotWar',
+              applicationName: 'DotVar',
               applicationVersion: version,
               applicationIcon: const Mark(size: 44),
             ),
           ),
-          if (version != null)
-            _row(
-              context,
-              icon: Icons.layers_outlined,
-              title: 'Версия приложения',
-              trailing: Text(
-                version,
-                style: TextStyle(
-                  color: Palette.of(context).muted,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
+          _row(
+            context,
+            icon: Icons.layers_outlined,
+            title: 'Версия приложения',
+            trailing: Text(
+              version,
+              style: TextStyle(
+                color: Palette.of(context).muted,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
               ),
             ),
+          ),
         ]);
       },
     );
@@ -774,6 +992,13 @@ class SettingsPage extends StatelessWidget {
     return _section(context, 'Управление', [
       _row(
         context,
+        icon: Icons.restart_alt_rounded,
+        title: 'Сбросить настройки',
+        subtitle: 'Восстановить игровые настройки',
+        onTap: () => _reset(context),
+      ),
+      _row(
+        context,
         icon: Icons.logout_rounded,
         title: 'Выйти из аккаунта',
         subtitle: 'Завершить текущую сессию',
@@ -782,15 +1007,59 @@ class SettingsPage extends StatelessWidget {
       ),
     ]);
   }
+
+  Future<void> _reset(BuildContext context) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Сбросить настройки?'),
+        content: const Text(
+          'Игровые настройки будут возвращены '
+          'к значениям по умолчанию. '
+          'Аккаунт и история игр сохранятся.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: TextButton.styleFrom(foregroundColor: Palette.of(ctx).red),
+            child: const Text('Сбросить'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !context.mounted) return;
+
+    try {
+      await _initialization;
+
+      for (final key in _defaults.keys) {
+        if (!await _prefs!.remove('settings.$key')) {
+          throw StateError('Reset failed');
+        }
+      }
+
+      if (context.mounted) {
+        toast(context, 'Настройки сброшены');
+      }
+    } catch (_) {
+      if (context.mounted) {
+        toast(context, 'Не удалось сбросить настройки');
+      }
+    } finally {
+      revision.value++;
+    }
+  }
+
   // ──────────────────────────────────────────
   // КОНТЕЙНЕР СЕКЦИИ
   // ──────────────────────────────────────────
 
-  Widget _section(
-      BuildContext context,
-      String title,
-      List<Widget> children,
-      ) {
+  Widget _section(BuildContext context, String title, List<Widget> children) {
     final p = Palette.of(context);
 
     return Column(
@@ -809,10 +1078,7 @@ class SettingsPage extends StatelessWidget {
           ),
         ),
         Material(
-          color: Color.alphaBlend(
-            p.ink.withValues(alpha: .025),
-            p.bg,
-          ),
+          color: Color.alphaBlend(p.ink.withValues(alpha: .025), p.bg),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(19),
             side: BorderSide(color: p.line),
@@ -843,24 +1109,25 @@ class SettingsPage extends StatelessWidget {
   // ──────────────────────────────────────────
 
   Widget _row(
-      BuildContext context, {
-        required IconData icon,
-        required String title,
-        String? subtitle,
-        VoidCallback? onTap,
-        Widget? trailing,
-        bool destructive = false,
-      }) {
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    String? subtitle,
+    bool? value,
+    ValueChanged<bool>? onChanged,
+    VoidCallback? onTap,
+    Widget? trailing,
+    bool destructive = false,
+  }) {
     final p = Palette.of(context);
     final foreground = destructive ? p.red : p.ink;
 
     return InkWell(
-      onTap: onTap,
+      onTap: value != null && onChanged != null
+          ? () => onChanged(!value)
+          : onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: 15,
-          vertical: 14,
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 14),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 42),
           child: Row(
@@ -870,16 +1137,10 @@ class SettingsPage extends StatelessWidget {
                 height: 40,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: destructive
-                      ? p.red.withValues(alpha: .09)
-                      : p.tile,
+                  color: destructive ? p.red.withValues(alpha: .09) : p.tile,
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(
-                  icon,
-                  size: 21,
-                  color: foreground,
-                ),
+                child: Icon(icon, size: 21, color: foreground),
               ),
               const SizedBox(width: 13),
               Expanded(
@@ -910,7 +1171,17 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 10),
-              if (trailing != null)
+              if (value != null)
+                Switch(
+                  value: value,
+                  onChanged: onChanged,
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: p.red,
+                  inactiveThumbColor: p.muted,
+                  inactiveTrackColor: p.tile,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                )
+              else if (trailing != null)
                 trailing
               else if (onTap != null)
                 Icon(
@@ -938,7 +1209,7 @@ class SettingsPage extends StatelessWidget {
           const Mark(size: 32),
           const SizedBox(height: 12),
           Text(
-            'DotWar',
+            'DotVar',
             style: TextStyle(
               color: p.ink,
               fontSize: 17,
@@ -949,23 +1220,15 @@ class SettingsPage extends StatelessWidget {
           const SizedBox(height: 5),
           Text(
             'Твой ход. Твоя территория.',
-            style: TextStyle(
-              color: p.muted,
-              fontSize: 12,
-            ),
+            style: TextStyle(color: p.muted, fontSize: 12),
           ),
           const SizedBox(height: 10),
           FutureBuilder<PackageInfo>(
             future: _packageInfo,
             builder: (context, snapshot) {
               return Text(
-                snapshot.hasData
-                    ? 'Версия ${snapshot.data!.version}'
-                    : '',
-                style: TextStyle(
-                  color: p.muted,
-                  fontSize: 11,
-                ),
+                snapshot.hasData ? 'Версия ${snapshot.data!.version}' : '',
+                style: TextStyle(color: p.muted, fontSize: 11),
               );
             },
           ),
@@ -974,7 +1237,6 @@ class SettingsPage extends StatelessWidget {
     );
   }
 }
-
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage(this.session, {super.key});
@@ -987,164 +1249,2036 @@ class ProfilePage extends StatefulWidget {
 
 class _ProfilePageState extends State<ProfilePage> {
   Session get session => widget.session;
-  bool _refreshing = false;
+  late Future<void> _profileLoad;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_refreshProfile(silent: true));
-  }
-
-  Future<void> _refreshProfile({bool silent = false}) async {
-    if (_refreshing) return;
-    _refreshing = true;
-    try {
-      await session.refreshProfile();
-    } on ApiError catch (error) {
-      if (!silent && mounted) toast(context, error);
-    } finally {
-      _refreshing = false;
-    }
+    _profileLoad = session.refreshProfile();
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: session,
-    builder: (context, _) {
-      final desktop = isDesktopLayout(context);
-      final friends = _destination(
-        'Друзья',
-        'Контакты и приглашения',
-        Icons.people_alt_outlined,
-        () => pushPage(context, FriendsPage(session)),
-      );
-      final history = _destination(
-        'Полная история игр',
-        'Все матчи, соперники и результаты',
-        Icons.history_rounded,
-        () => pushPage(context, HistoryPage(session)),
-      );
-      return Scaffold(
-        backgroundColor: Palette.of(context).bg,
-        appBar: AppBar(
-          centerTitle: true,
-          title: const Text('Профиль'),
-          actions: [
-            IconButton(
-              tooltip: 'Обновить профиль',
-              onPressed: _refreshProfile,
-              icon: const Icon(Icons.refresh_rounded),
+  void didUpdateWidget(ProfilePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.session != session) _profileLoad = session.refreshProfile();
+  }
+
+  Widget _profileLoadStatus() => FutureBuilder<void>(
+    future: _profileLoad,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const Padding(
+          padding: EdgeInsets.only(bottom: 12),
+          child: LinearProgressIndicator(
+            semanticsLabel: 'Загрузка профиля',
+          ),
+        );
+      }
+      if (!snapshot.hasError) {
+        final profile = session.profile;
+        if (session.online &&
+            profile != null &&
+            !profile.containsKey('gamesPlayed')) {
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: _panel(
+              context,
+              child: const Text(
+                'Сервер пока не передаёт игровую статистику. '
+                'Она появится после обновления сервера.',
+              ),
             ),
-            IconButton(
-              tooltip: 'Редактировать профиль',
-              onPressed: () => pushPage(context, ProfileForm(session)),
-              icon: const Icon(Icons.edit_outlined),
-            ),
-          ],
-        ),
-        body: PageBody(
-          fill: false,
-          maxWidth: desktop ? 1000 : 550,
-          children: [
-            const SizedBox(height: 10),
-            _hero(context, session.profile ?? {}, desktop: desktop),
-            const SizedBox(height: 24),
-            if (desktop)
-              DesktopColumns(primary: history, secondary: friends)
-            else ...[
-              history,
-              const SizedBox(height: 12),
-              friends,
+          );
+        }
+        return const SizedBox.shrink();
+      }
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: _panel(
+          context,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Не удалось обновить профиль: ${snapshot.error}'),
+              TextButton(
+                onPressed: () => setState(() {
+                  _profileLoad = session.refreshProfile();
+                }),
+                child: const Text('Повторить'),
+              ),
             ],
-          ],
+          ),
         ),
       );
     },
   );
 
-  Widget _hero(BuildContext context, Json profile, {required bool desktop}) {
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: session,
+      builder: (context, _) {
+        final p = Palette.of(context);
+        final profile = session.profile ?? const <String, dynamic>{};
+
+        final id = session.online ? profile['id']?.toString() ?? '—' : '—';
+        final rank = profile['rank']?.toString() ?? '—';
+        final mmr = profile['mmr']?.toString() ?? '—';
+        final place = profile['place']?.toString();
+
+        final wins = _toInt(profile['wins']);
+        final losses = _toInt(profile['losses']);
+        final draws = _toInt(profile['draws']);
+
+        final totalGames = _toInt(profile['gamesPlayed']);
+        final winRate = _toDouble(profile['winRate']);
+
+        final currentStreak = _toInt(profile['currentStreak']);
+        final bestStreak = _toInt(profile['bestStreak']);
+        final friendsCount = _toInt(profile['friendsCount']);
+
+        final progressRaw = _toDouble(profile['rankProgress']);
+        final rankProgress = progressRaw == null
+            ? null
+            : progressRaw.clamp(0.0, 1.0).toDouble();
+
+        final mmrHistory = _toDoubleList(profile['mmrHistory']);
+        final recentMatches = _toMapList(profile['recentMatches']);
+
+        final modes = profile['gamesByMode'] is Map
+            ? profile['gamesByMode'] as Map
+            : const <dynamic, dynamic>{};
+
+        final singleGames =
+            _toInt(modes['single']) ?? _toInt(profile['singleGames']);
+        final lanGames = _toInt(modes['lan']) ?? _toInt(profile['lanGames']);
+        final onlineGames =
+            _toInt(modes['online']) ?? _toInt(profile['onlineGames']);
+
+        final registered = profile['createdAt'] ?? profile['registeredAt'];
+
+        final desktop = isDesktopLayout(context);
+
+        final metrics = [
+          _Metric(
+            'Всего партий',
+            totalGames?.toString() ?? '—',
+            Icons.grid_view_rounded,
+            p.ink,
+            'Сыграно матчей',
+          ),
+          _Metric(
+            'Победы',
+            wins?.toString() ?? '—',
+            Icons.emoji_events_rounded,
+            const Color(0xff299b69),
+            'Успешные партии',
+          ),
+          _Metric(
+            'Поражения',
+            losses?.toString() ?? '—',
+            Icons.close_rounded,
+            p.red,
+            'Проигранные матчи',
+          ),
+          _Metric(
+            'Ничьи',
+            draws?.toString() ?? '—',
+            Icons.handshake_outlined,
+            const Color(0xffd69b39),
+            'Матчи без победителя',
+          ),
+          _Metric(
+            'Процент побед',
+            winRate == null ? '—' : '${winRate.toStringAsFixed(1)}%',
+            Icons.trending_up_rounded,
+            const Color(0xff299b69),
+            'От общего числа партий',
+          ),
+          _Metric(
+            'Серия побед',
+            currentStreak?.toString() ?? '—',
+            Icons.local_fire_department_rounded,
+            const Color(0xffe39b37),
+            'Подряд сейчас',
+          ),
+          _Metric(
+            'Рекорд серии',
+            bestStreak?.toString() ?? '—',
+            Icons.bolt_rounded,
+            const Color(0xffa47bd4),
+            'Лучшая серия побед',
+          ),
+        ];
+
+        Widget section(
+          String title,
+          String subtitle,
+          Widget child, {
+          Widget? trailing,
+        }) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _sectionTitle(context, title, subtitle, trailing: trailing),
+              const SizedBox(height: 14),
+              child,
+            ],
+          );
+        }
+
+        Widget gap() => const SizedBox(height: 26);
+
+        return Scaffold(
+          backgroundColor: p.bg,
+          appBar: AppBar(
+            backgroundColor: p.bg,
+            foregroundColor: p.ink,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            centerTitle: true,
+            title: const Text(
+              'Профиль',
+              style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+            ),
+            actions: [
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: IconButton(
+                  tooltip: 'Редактировать профиль',
+                  onPressed: () => pushPage(context, ProfileForm(session)),
+                  style: IconButton.styleFrom(
+                    backgroundColor: p.tile,
+                    foregroundColor: p.ink,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(13),
+                    ),
+                  ),
+                  icon: const Icon(Icons.edit_outlined),
+                ),
+              ),
+            ],
+          ),
+          body: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                desktop ? 30 : 16,
+                12,
+                desktop ? 30 : 16,
+                40,
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 1180),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _profileLoadStatus(),
+                      _hero(context, profile, id),
+
+                      gap(),
+
+                      if (desktop) ...[
+                        DesktopColumns(
+                          primaryFlex: 6,
+                          secondaryFlex: 5,
+                          primary: section(
+                            'Игровая статистика',
+                            'Твои результаты на поле',
+                            _statisticsGrid(context, metrics),
+                          ),
+                          secondary: section(
+                            'Рейтинг',
+                            'Твоя позиция среди игроков',
+                            _ratingSection(
+                              context,
+                              rank: rank,
+                              mmr: mmr,
+                              place: place,
+                              progress: rankProgress,
+                              nextRank: profile['nextRank']?.toString(),
+                              history: mmrHistory,
+                            ),
+                          ),
+                        ),
+
+                        gap(),
+
+                        DesktopColumns(
+                          primaryFlex: 6,
+                          secondaryFlex: 5,
+                          primary: section(
+                            'Последние матчи',
+                            'Твои недавние сражения',
+                            _recentMatches(context, recentMatches),
+                          ),
+                          secondary: section(
+                            'Достижения',
+                            'Награды за твои успехи',
+                            _achievements(
+                              context,
+                              totalGames,
+                              wins,
+                              currentStreak,
+                              bestStreak,
+                            ),
+                          ),
+                        ),
+
+                        gap(),
+
+                        DesktopColumns(
+                          primaryFlex: 6,
+                          secondaryFlex: 5,
+                          primary: section(
+                            'Игровая активность',
+                            'Предпочитаемые режимы',
+                            _modeStatistics(
+                              context,
+                              singleGames,
+                              lanGames,
+                              onlineGames,
+                            ),
+                          ),
+                          secondary: section(
+                            'Сообщество',
+                            'Твой профиль в DotWar',
+                            _socialSection(context, friendsCount, registered),
+                          ),
+                        ),
+                      ] else ...[
+                        section(
+                          'Игровая статистика',
+                          'Твои результаты и достижения на поле',
+                          _statisticsGrid(context, metrics),
+                        ),
+
+                        gap(),
+
+                        section(
+                          'Соревновательный рейтинг',
+                          'Твоя позиция среди остальных игроков',
+                          _ratingSection(
+                            context,
+                            rank: rank,
+                            mmr: mmr,
+                            place: place,
+                            progress: rankProgress,
+                            nextRank: profile['nextRank']?.toString(),
+                            history: mmrHistory,
+                          ),
+                        ),
+
+                        gap(),
+
+                        section(
+                          'Последние матчи',
+                          'Результаты твоих недавних сражений',
+                          _recentMatches(context, recentMatches),
+                        ),
+
+                        gap(),
+
+                        section(
+                          'Достижения',
+                          'Награды за твои успехи в DotWar',
+                          _achievements(
+                            context,
+                            totalGames,
+                            wins,
+                            currentStreak,
+                            bestStreak,
+                          ),
+                        ),
+
+                        gap(),
+
+                        section(
+                          'Игровая активность',
+                          'В каких режимах ты предпочитаешь играть',
+                          _modeStatistics(
+                            context,
+                            singleGames,
+                            lanGames,
+                            onlineGames,
+                          ),
+                        ),
+
+                        gap(),
+
+                        section(
+                          'Сообщество',
+                          'Твой профиль в DotWar',
+                          _socialSection(context, friendsCount, registered),
+                        ),
+                      ],
+
+                      const SizedBox(height: 28),
+                      _historyButton(context),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  // ============================================================
+  // ОСНОВНАЯ КАРТОЧКА ИГРОКА
+  // ============================================================
+
+  Widget _hero(BuildContext context, Json profile, String id) {
     final p = Palette.of(context);
-    final id = session.online ? profile['id'] as String? : null;
-    final rank = profile['rank'] as String?;
-    final mmr = profile['mmr'];
-    final place = profile['place'];
-    final identity = Row(
+
+    final rank = profile['rank']?.toString() ?? '—';
+    final mmr = profile['mmr']?.toString() ?? '—';
+    final place = profile['place']?.toString();
+    final username = profile['username']?.toString().trim() ?? '';
+    final online = session.online ? profile['online'] : null;
+    final presence = switch (online) {
+      true => 'В сети',
+      false => 'Не в сети',
+      _ => session.online ? null : 'Локальный профиль',
+    };
+    final lastSeen = online == false
+        ? dateLabel(profile['lastSeenAt']?.toString() ?? '')
+        : '';
+    final bio = profile['bio']?.toString().trim() ?? '';
+    final registered = profile['createdAt'] ?? profile['registeredAt'];
+
+    Future<void> copyId() async {
+      if (id == '—') return;
+
+      await Clipboard.setData(ClipboardData(text: id));
+
+      if (context.mounted) {
+        toast(context, 'ID скопирован');
+      }
+    }
+
+    Widget badge(IconData icon, String text, Color color) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: .09),
+          borderRadius: BorderRadius.circular(11),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 15, color: color),
+            const SizedBox(width: 7),
+            Text(
+              text,
+              style: TextStyle(
+                color: p.ink,
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget infoChip(
+      IconData icon,
+      String label,
+      String value, {
+      VoidCallback? onTap,
+      bool copy = false,
+    }) {
+      return Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(13),
+          child: Ink(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: p.bg.withValues(alpha: .75),
+              borderRadius: BorderRadius.circular(13),
+              border: Border.all(color: p.line),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 18, color: p.muted),
+                const SizedBox(width: 9),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      style: TextStyle(
+                        color: p.muted,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      value,
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+                if (copy) ...[
+                  const SizedBox(width: 9),
+                  Icon(Icons.copy_rounded, size: 14, color: p.red),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget identity({required bool wide}) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: p.red.withValues(alpha: .08),
+              border: Border.all(
+                color: p.red.withValues(alpha: .3),
+                width: 1.5,
+              ),
+            ),
+            child: Avatar(
+              value: profile['avatar']?.toString() ?? '',
+              size: wide ? 82 : 70,
+            ),
+          ),
+
+          const SizedBox(width: 16),
+
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  username.isEmpty ? session.label : username,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: p.ink,
+                    fontSize: wide ? 25 : 21,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: -.8,
+                  ),
+                ),
+
+                if (presence != null) ...[
+                  const SizedBox(height: 7),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (online is bool) ...[
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: online ? const Color(0xff35b779) : p.muted,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                      ],
+                      Text(
+                        presence,
+                        style: TextStyle(
+                          color: p.muted,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (lastSeen.isNotEmpty)
+                    Text(
+                      'Последний визит: $lastSeen',
+                      style: TextStyle(color: p.muted, fontSize: 11),
+                    ),
+                ],
+
+                const SizedBox(height: 12),
+
+                Wrap(
+                  spacing: 7,
+                  runSpacing: 7,
+                  children: [
+                    badge(
+                      Icons.military_tech_rounded,
+                      rank == '—' ? 'Без ранга' : rank,
+                      p.red,
+                    ),
+                    badge(Icons.insights_rounded, '$mmr MMR', p.ink),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
+    final details = Wrap(
+      spacing: 9,
+      runSpacing: 9,
+      children: [
+        infoChip(
+          Icons.fingerprint_rounded,
+          'ID игрока',
+          id,
+          onTap: id == '—' ? null : copyId,
+          copy: true,
+        ),
+        infoChip(
+          Icons.emoji_events_outlined,
+          'Место в рейтинге',
+          place == null ? 'Не определено' : '#$place',
+        ),
+        infoChip(
+          Icons.calendar_today_outlined,
+          'Регистрация',
+          registered == null ? 'Не указана' : _formatDate(registered),
+        ),
+      ],
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 850;
+
+        return Container(
+          padding: EdgeInsets.all(wide ? 24 : 17),
+          decoration: BoxDecoration(
+            color: p.dark
+                ? p.tile.withValues(alpha: .55)
+                : const Color(0xfffffdfb),
+            borderRadius: BorderRadius.circular(23),
+            border: Border.all(color: p.line),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: p.dark ? 0 : .025),
+                blurRadius: 20,
+                offset: const Offset(0, 5),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (wide)
+                Row(
+                  children: [
+                    Expanded(flex: 5, child: identity(wide: true)),
+                    const SizedBox(width: 20),
+                    Expanded(
+                      flex: 5,
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: details,
+                      ),
+                    ),
+                  ],
+                )
+              else ...[
+                identity(wide: false),
+                const SizedBox(height: 17),
+                details,
+              ],
+
+              if (bio.isNotEmpty) ...[
+                const SizedBox(height: 18),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(13),
+                  decoration: BoxDecoration(
+                    color: p.bg.withValues(alpha: .75),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    bio,
+                    style: TextStyle(color: p.muted, fontSize: 12, height: 1.5),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  // ============================================================
+  // ЗАГОЛОВКИ РАЗДЕЛОВ
+  // ============================================================
+
+  Widget _sectionTitle(
+    BuildContext context,
+    String title,
+    String subtitle, {
+    Widget? trailing,
+  }) {
+    final p = Palette.of(context);
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Container(
-          padding: const EdgeInsets.all(3),
+          width: 4,
+          height: 34,
           decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(color: p.red.withValues(alpha: .3), width: 1.5),
+            color: p.red,
+            borderRadius: BorderRadius.circular(5),
           ),
-          child: Avatar(value: profile['avatar'] as String? ?? '', size: 70),
         ),
-        const SizedBox(width: 16),
+
+        const SizedBox(width: 11),
+
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                session.label,
+                title,
                 style: TextStyle(
-                  fontSize: desktop ? 25 : 21,
+                  color: p.ink,
+                  fontSize: 17,
                   fontWeight: FontWeight.w900,
+                  letterSpacing: -.4,
                 ),
               ),
-              muted(context, session.online ? 'Онлайн-аккаунт' : 'Локальный профиль'),
+              const SizedBox(height: 4),
+              Text(subtitle, style: TextStyle(color: p.muted, fontSize: 11)),
             ],
           ),
         ),
+
+        ?trailing,
       ],
-    );
-    final details = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Wrap(
-          spacing: 7,
-          runSpacing: 7,
-          children: [
-            if (rank != null) Chip(label: Text(rank)),
-            if (mmr != null) Chip(label: Text('$mmr MMR')),
-            if (place is int && place > 0) Chip(label: Text('Топ $place')),
-          ],
-        ),
-        const SizedBox(height: 8),
-        if (id != null)
-          TextButton.icon(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: id));
-              if (context.mounted) toast(context, 'ID скопирован');
-            },
-            icon: const Icon(Icons.copy_rounded, size: 17),
-            label: Text('ID: $id'),
-          )
-        else
-          muted(context, 'ID для друзей доступен в онлайн-аккаунте.'),
-      ],
-    );
-    return DesktopCard(
-      child: desktop
-          ? DesktopColumns(primary: identity, secondary: details)
-          : desktopStack([identity, const SizedBox(height: 16), details]),
     );
   }
 
-  Widget _destination(
-    String title,
-    String subtitle,
+  // ============================================================
+  // ИГРОВАЯ СТАТИСТИКА
+  // ============================================================
+
+  Widget _statisticsGrid(BuildContext context, List<_Metric> metrics) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 750 ? 3 : 2;
+        final gap = 12.0;
+
+        final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
+
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: metrics.map((metric) {
+            return SizedBox(width: width, child: _metricCard(context, metric));
+          }).toList(),
+        );
+      },
+    );
+  }
+
+  Widget _metricCard(BuildContext context, _Metric metric) {
+    final p = Palette.of(context);
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: p.dark ? p.tile.withValues(alpha: .4) : const Color(0xfffffdf9),
+        borderRadius: BorderRadius.circular(17),
+        border: Border.all(color: p.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: metric.color.withValues(alpha: .11),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(metric.icon, color: metric.color, size: 19),
+              ),
+              const Spacer(),
+              Icon(
+                Icons.arrow_outward_rounded,
+                size: 15,
+                color: p.muted.withValues(alpha: .55),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 17),
+
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              metric.value,
+              style: TextStyle(
+                color: p.ink,
+                fontSize: 28,
+                fontWeight: FontWeight.w900,
+                letterSpacing: -1,
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 6),
+
+          Text(
+            metric.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: p.ink,
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+
+          const SizedBox(height: 4),
+
+          Text(
+            metric.description,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: p.muted, fontSize: 10, height: 1.4),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ============================================================
+  // РЕЙТИНГ И MMR
+  // ============================================================
+
+  Widget _ratingSection(
+    BuildContext context, {
+    required String rank,
+    required String mmr,
+    required String? place,
+    required double? progress,
+    required String? nextRank,
+    required List<double> history,
+  }) {
+    final p = Palette.of(context);
+    final highestRank = rank == 'Титан';
+
+    return _panel(
+      context,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 43,
+                height: 43,
+                decoration: BoxDecoration(
+                  color: p.red.withValues(alpha: .1),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: Icon(Icons.emoji_events_rounded, color: p.red, size: 24),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Текущий рейтинг',
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Соревновательная система DotWar',
+                      style: TextStyle(color: p.muted, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 22),
+
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final width = (constraints.maxWidth - 20) / 3;
+
+              return Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  SizedBox(
+                    width: width,
+                    child: _ratingMetric(
+                      context,
+                      'Ранг',
+                      rank,
+                      Icons.military_tech_rounded,
+                    ),
+                  ),
+                  SizedBox(
+                    width: width,
+                    child: _ratingMetric(
+                      context,
+                      'MMR',
+                      mmr,
+                      Icons.insights_rounded,
+                    ),
+                  ),
+                  SizedBox(
+                    width: width,
+                    child: _ratingMetric(
+                      context,
+                      'Место',
+                      place == null ? '—' : '#$place',
+                      Icons.leaderboard_rounded,
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+
+          const SizedBox(height: 22),
+
+          Divider(color: p.line, height: 1),
+
+          const SizedBox(height: 18),
+
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Прогресс ранга',
+                  style: TextStyle(
+                    color: p.ink,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              if (progress != null)
+                Text(
+                  '${(progress * 100).round()}%',
+                  style: TextStyle(
+                    color: p.red,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+            ],
+          ),
+
+          const SizedBox(height: 11),
+
+          if (progress != null) ...[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 9,
+                backgroundColor: p.line,
+                valueColor: AlwaysStoppedAnimation(p.red),
+              ),
+            ),
+            const SizedBox(height: 9),
+            Text(
+              nextRank != null
+                  ? 'Следующий ранг: $nextRank'
+                  : highestRank
+                  ? 'Достигнут высший ранг'
+                  : 'Следующий ранг не указан',
+              style: TextStyle(color: p.muted, fontSize: 11),
+            ),
+          ] else
+            Text(
+              highestRank
+                  ? 'Достигнут высший ранг'
+                  : 'Нет данных о прогрессе ранга.',
+              style: TextStyle(color: p.muted, fontSize: 12),
+            ),
+
+          const SizedBox(height: 24),
+
+          Text(
+            'История рейтинга',
+            style: TextStyle(
+              color: p.ink,
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+
+          const SizedBox(height: 14),
+
+          if (history.length >= 2) ...[
+            SizedBox(
+              height: 145,
+              width: double.infinity,
+              child: CustomPaint(
+                painter: _MmrChartPainter(
+                  values: history,
+                  lineColor: p.red,
+                  gridColor: p.line,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text('Начало', style: TextStyle(color: p.muted, fontSize: 10)),
+                Text(
+                  'Последний матч',
+                  style: TextStyle(color: p.muted, fontSize: 10),
+                ),
+              ],
+            ),
+          ] else
+            Container(
+              height: 110,
+              width: double.infinity,
+              decoration: BoxDecoration(
+                color: p.bg,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.show_chart_rounded, size: 30, color: p.muted),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Недостаточно данных для графика',
+                    style: TextStyle(
+                      color: p.ink,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Сыграй несколько рейтинговых матчей',
+                    style: TextStyle(color: p.muted, fontSize: 10),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _ratingMetric(
+    BuildContext context,
+    String label,
+    String value,
     IconData icon,
-    VoidCallback onTap,
-  ) => Panel(
-    onTap: onTap,
-    child: ListTile(
-      contentPadding: EdgeInsets.zero,
-      leading: Icon(icon),
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
-      subtitle: Text(subtitle),
-      trailing: const Icon(Icons.chevron_right_rounded),
-    ),
+  ) {
+    final p = Palette.of(context);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+      decoration: BoxDecoration(
+        color: p.bg,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: p.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: p.red),
+          const SizedBox(height: 10),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: TextStyle(
+                color: p.ink,
+                fontSize: 19,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            label,
+            style: TextStyle(
+              color: p.muted,
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ============================================================
+  // ПОСЛЕДНИЕ МАТЧИ
+  // ============================================================
+
+  Widget _recentMatches(BuildContext context, List<Map>? matches) {
+    final p = Palette.of(context);
+
+    if (matches == null || matches.isEmpty) {
+      return _panel(
+        context,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 25),
+          child: Column(
+            children: [
+              Icon(Icons.sports_esports_outlined, size: 37, color: p.muted),
+              const SizedBox(height: 12),
+              Text(
+                matches == null ? 'Нет данных о матчах' : 'Матчей пока нет',
+                style: TextStyle(
+                  color: p.ink,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 14,
+                ),
+              ),
+              if (matches != null)
+                Text(
+                  'Здесь появится история твоих сражений',
+                  style: TextStyle(color: p.muted, fontSize: 11),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return _panel(
+      context,
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Column(
+        children: List.generate(matches.length, (index) {
+          final match = matches[index];
+          final (resultLabel, color) =
+              switch (match['result']?.toString().trim().toLowerCase()) {
+                'win' || 'won' || 'victory' || 'победа' || 'выиграл' =>
+                  ('Победа', const Color(0xff299b69)),
+                'loss' || 'lost' || 'defeat' || 'поражение' || 'проиграл' =>
+                  ('Поражение', p.red),
+                'draw' || 'ничья' => ('Ничья', const Color(0xffd69b39)),
+                _ => ('Неизвестно', p.muted),
+              };
+          final mode = switch (match['mode']?.toString().trim().toLowerCase()) {
+            'single' ||
+            'на одном устройстве' ||
+            'игра с ботом' ||
+            'демонстрация' => 'На одном устройстве',
+            'lan' || 'локальная сеть' => 'Локальная сеть',
+            'online' ||
+            'интернет' ||
+            'рейтинговая игра' ||
+            'дружеская игра' => 'Онлайн',
+            _ => 'Режим не указан',
+          };
+          final opponent = match['opponent'] ?? match['opponentId'];
+          final date = _formatDate(match['date']);
+          final change = _formatMmrChange(match['mmrChange']);
+          final size = _toInt(match['boardSize']);
+          final duration = _toInt(match['duration']);
+          final details = [
+            if (size != null) '$size×$size',
+            if (duration != null) _formatDuration(duration),
+          ].join(' · ');
+
+          return Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 15,
+                  vertical: 13,
+                ),
+                child: Row(
+                  children: [
+                    Avatar(
+                      value: match['opponentAvatar']?.toString() ?? '',
+                      size: 42,
+                    ),
+
+                    const SizedBox(width: 12),
+
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            opponent?.toString() ?? 'Соперник не указан',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: p.ink,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            date == '—' ? mode : '$mode · $date',
+                            style: TextStyle(color: p.muted, fontSize: 10),
+                          ),
+                          if (details.isNotEmpty)
+                            Text(
+                              details,
+                              style: TextStyle(color: p.muted, fontSize: 10),
+                            ),
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(width: 8),
+
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          resultLabel,
+                          style: TextStyle(
+                            color: color,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        if (change != null) ...[
+                          const SizedBox(height: 5),
+                          Text(
+                            change,
+                            style: TextStyle(
+                              color: p.muted,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+
+              if (index != matches.length - 1)
+                Divider(color: p.line, height: 1, indent: 15, endIndent: 15),
+            ],
+          );
+        }),
+      ),
+    );
+  }
+
+  // ============================================================
+  // ДОСТИЖЕНИЯ
+  // ============================================================
+
+  Widget _achievements(
+    BuildContext context,
+    int? games,
+    int? wins,
+    int? currentStreak,
+    int? bestStreak,
+  ) {
+    final achievements = [
+      _Achievement(
+        'Первый шаг',
+        'Сыграй свою первую партию',
+        Icons.flag_rounded,
+        games,
+        1,
+      ),
+      _Achievement(
+        'Первая победа',
+        'Одержи первую победу',
+        Icons.emoji_events_rounded,
+        wins,
+        1,
+      ),
+      _Achievement(
+        'Тактик',
+        'Сыграй 10 партий',
+        Icons.psychology_rounded,
+        games,
+        10,
+      ),
+      _Achievement(
+        'Победитель',
+        'Одержи 10 побед',
+        Icons.military_tech_rounded,
+        wins,
+        10,
+      ),
+      _Achievement(
+        'Ветеран',
+        'Сыграй 50 партий',
+        Icons.workspace_premium_rounded,
+        games,
+        50,
+      ),
+      _Achievement(
+        'Несокрушимый',
+        'Выиграй 5 матчей подряд',
+        Icons.local_fire_department_rounded,
+        bestStreak,
+        5,
+      ),
+      _Achievement(
+        'Легенда поля',
+        'Одержи 100 побед',
+        Icons.stars_rounded,
+        wins,
+        100,
+      ),
+      _Achievement(
+        'В огне',
+        'Поддерживай серию из 3 побед',
+        Icons.bolt_rounded,
+        currentStreak,
+        3,
+      ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 750 ? 4 : 2;
+        final gap = 10.0;
+        final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
+
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: achievements.map((achievement) {
+            return SizedBox(
+              width: width,
+              child: _achievementCard(context, achievement),
+            );
+          }).toList(),
+        );
+      },
+    );
+  }
+
+  Widget _achievementCard(BuildContext context, _Achievement achievement) {
+    final p = Palette.of(context);
+
+    final current = achievement.current;
+    final progress = current == null
+        ? null
+        : (current / achievement.target).clamp(0.0, 1.0).toDouble();
+    final unlocked = current != null && current >= achievement.target;
+
+    final color = unlocked ? const Color(0xff299b69) : p.red;
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: p.dark ? p.tile.withValues(alpha: .4) : const Color(0xfffffdf9),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: unlocked ? color.withValues(alpha: .35) : p.line,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 39,
+                height: 39,
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: .11),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(achievement.icon, color: color, size: 21),
+              ),
+
+              const Spacer(),
+
+              if (current != null)
+                Icon(
+                  unlocked
+                      ? Icons.check_circle_rounded
+                      : Icons.lock_outline_rounded,
+                  color: unlocked ? color : p.muted,
+                  size: 18,
+                ),
+            ],
+          ),
+
+          const SizedBox(height: 14),
+
+          Text(
+            achievement.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: p.ink,
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+
+          const SizedBox(height: 5),
+
+          Text(
+            achievement.description,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: p.muted, fontSize: 10, height: 1.4),
+          ),
+
+          const SizedBox(height: 14),
+
+          if (progress != null) ...[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(5),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 5,
+                backgroundColor: p.line,
+                valueColor: AlwaysStoppedAnimation(color),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+
+          Text(
+            unlocked
+                ? 'Получено'
+                : current == null
+                ? 'Нет данных'
+                : '$current / ${achievement.target}',
+            style: TextStyle(
+              color: unlocked ? color : p.muted,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ============================================================
+  // СТАТИСТИКА ПО РЕЖИМАМ
+  // ============================================================
+
+  Widget _modeStatistics(
+    BuildContext context,
+    int? single,
+    int? lan,
+    int? online,
+  ) {
+    final p = Palette.of(context);
+
+    final modes = [
+      _Metric(
+        'На одном устройстве',
+        single?.toString() ?? '—',
+        Icons.person_rounded,
+        const Color(0xff5794d6),
+        'Одиночные партии',
+      ),
+      _Metric(
+        'Локальная сеть',
+        lan?.toString() ?? '—',
+        Icons.wifi_rounded,
+        const Color(0xff299b69),
+        'Игра по локальной сети',
+      ),
+      _Metric(
+        'Онлайн',
+        online?.toString() ?? '—',
+        Icons.public_rounded,
+        const Color(0xffa47bd4),
+        'Игра через интернет',
+      ),
+    ];
+
+    final values = [single, lan, online];
+    final total = single == null || lan == null || online == null
+        ? null
+        : single + lan + online;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 650
+            ? 3
+            : constraints.maxWidth >= 420
+            ? 2
+            : 1;
+
+        const gap = 10.0;
+
+        final width = (constraints.maxWidth - gap * (columns - 1)) / columns;
+
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: List.generate(modes.length, (index) {
+            final mode = modes[index];
+            final value = values[index];
+
+            final fraction = total == null || value == null
+                ? null
+                : total == 0
+                ? 0.0
+                : (value / total).clamp(0.0, 1.0).toDouble();
+
+            return SizedBox(
+              width: width,
+              child: Container(
+                padding: const EdgeInsets.all(15),
+                decoration: BoxDecoration(
+                  color: p.dark
+                      ? p.tile.withValues(alpha: .4)
+                      : const Color(0xfffffdf9),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: p.line),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: mode.color.withValues(alpha: .11),
+                            borderRadius: BorderRadius.circular(11),
+                          ),
+                          child: Icon(mode.icon, color: mode.color, size: 20),
+                        ),
+
+                        const Spacer(),
+
+                        Text(
+                          mode.value,
+                          style: TextStyle(
+                            color: p.ink,
+                            fontSize: 22,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 13),
+
+                    Text(
+                      mode.title,
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+
+                    const SizedBox(height: 4),
+
+                    Text(
+                      mode.description,
+                      style: TextStyle(color: p.muted, fontSize: 10),
+                    ),
+
+                    if (fraction != null) ...[
+                      const SizedBox(height: 13),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(5),
+                        child: LinearProgressIndicator(
+                          value: fraction,
+                          minHeight: 5,
+                          backgroundColor: p.line,
+                          valueColor: AlwaysStoppedAnimation(mode.color),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 7),
+                    Text(
+                      fraction == null
+                          ? 'Нет данных о доле'
+                          : '${(fraction * 100).round()}% партий',
+                      style: TextStyle(
+                        color: p.muted,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+        );
+      },
+    );
+  }
+
+  // ============================================================
+  // ИСТОРИЯ ИГР
+  // ============================================================
+
+  Widget _historyButton(BuildContext context) {
+    final p = Palette.of(context);
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => pushPage(context, HistoryPage(session)),
+        borderRadius: BorderRadius.circular(19),
+        child: Ink(
+          padding: const EdgeInsets.all(19),
+          decoration: BoxDecoration(
+            color: p.dark
+                ? p.tile.withValues(alpha: .4)
+                : const Color(0xfffffdf9),
+            borderRadius: BorderRadius.circular(19),
+            border: Border.all(color: p.line),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 47,
+                height: 47,
+                decoration: BoxDecoration(
+                  color: p.red.withValues(alpha: .1),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(Icons.history_rounded, color: p.red, size: 25),
+              ),
+
+              const SizedBox(width: 14),
+
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Полная история игр',
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      'Все матчи, соперники и результаты',
+                      style: TextStyle(color: p.muted, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+
+              Icon(Icons.arrow_forward_ios_rounded, color: p.muted, size: 17),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _socialSection(
+    BuildContext context,
+    int? friendsCount,
+    dynamic registered,
+  ) {
+    final p = Palette.of(context);
+
+    return _panel(
+      context,
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 43,
+                height: 43,
+                decoration: BoxDecoration(
+                  color: p.red.withValues(alpha: .1),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: Icon(Icons.people_alt_outlined, color: p.red, size: 22),
+              ),
+
+              const SizedBox(width: 13),
+
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Друзья',
+                      style: TextStyle(
+                        color: p.ink,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Твои контакты в DotWar',
+                      style: TextStyle(color: p.muted, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+
+              Text(
+                friendsCount?.toString() ?? '—',
+                style: TextStyle(
+                  color: p.ink,
+                  fontSize: 24,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 17),
+
+          Divider(height: 1, color: p.line),
+
+          const SizedBox(height: 16),
+
+          Row(
+            children: [
+              Icon(Icons.calendar_month_outlined, color: p.muted, size: 20),
+
+              const SizedBox(width: 11),
+
+              Expanded(
+                child: Text(
+                  'Дата регистрации',
+                  style: TextStyle(
+                    color: p.ink,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+
+              Text(
+                _formatDate(registered),
+                style: TextStyle(
+                  color: p.muted,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ============================================================
+  // ОБЩИЕ КОМПОНЕНТЫ
+  // ============================================================
+
+  Widget _panel(
+    BuildContext context, {
+    required Widget child,
+    EdgeInsets padding = const EdgeInsets.all(18),
+  }) {
+    final p = Palette.of(context);
+
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: p.dark ? p.tile.withValues(alpha: .4) : const Color(0xfffffdf9),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: p.line),
+      ),
+      child: child,
+    );
+  }
+
+  // ============================================================
+  // ПРЕОБРАЗОВАНИЕ ДАННЫХ
+  // ============================================================
+
+  int? _toInt(Object? value) => value is int ? value : _toDouble(value)?.toInt();
+
+  double? _toDouble(Object? value) {
+    if (value == null) return null;
+    final number = value is num ? value.toDouble() : double.tryParse('$value');
+    return number != null && number.isFinite ? number : null;
+  }
+
+  List<double> _toDoubleList(dynamic value) {
+    if (value is! List) return [];
+
+    final result = <double>[];
+
+    for (final item in value) {
+      if (item is Map) {
+        final number = _toDouble(item['mmr'] ?? item['value']);
+
+        if (number != null) result.add(number);
+      } else {
+        final number = _toDouble(item);
+
+        if (number != null) result.add(number);
+      }
+    }
+
+    return result;
+  }
+
+  List<Map>? _toMapList(Object? value) =>
+      value is List ? value.whereType<Map>().take(5).toList() : null;
+
+  String _formatDate(dynamic value) {
+    if (value == null) return '—';
+
+    DateTime? date;
+
+    if (value is DateTime) {
+      date = value;
+    } else {
+      date = DateTime.tryParse(value.toString());
+    }
+
+    if (date == null) return value.toString();
+
+    final d = date.toLocal();
+
+    return '${d.day.toString().padLeft(2, '0')}.'
+        '${d.month.toString().padLeft(2, '0')}.'
+        '${d.year}';
+  }
+
+  String _formatDuration(int seconds) {
+    final hours = seconds ~/ 3600;
+    final minutes = (seconds ~/ 60) % 60;
+    final rest = (seconds % 60).toString().padLeft(2, '0');
+    return hours == 0
+        ? '$minutes:$rest'
+        : '$hours:${minutes.toString().padLeft(2, '0')}:$rest';
+  }
+
+  String? _formatMmrChange(Object? value) {
+    final number = _toDouble(value);
+    if (number == null) return null;
+
+    final formatted = number % 1 == 0
+        ? number.toInt().toString()
+        : number.toStringAsFixed(1);
+
+    return '${number > 0 ? '+' : ''}$formatted MMR';
+  }
+}
+
+// ============================================================
+// МОДЕЛИ ДАННЫХ ДЛЯ ПРОФИЛЯ
+// ============================================================
+
+class _Metric {
+  final String title;
+  final String value;
+  final IconData icon;
+  final Color color;
+  final String description;
+
+  const _Metric(
+    this.title,
+    this.value,
+    this.icon,
+    this.color,
+    this.description,
   );
 }
+
+class _Achievement {
+  final String title;
+  final String description;
+  final IconData icon;
+  final int? current;
+  final int target;
+
+  const _Achievement(
+    this.title,
+    this.description,
+    this.icon,
+    this.current,
+    this.target,
+  );
+}
+
+// ============================================================
+// ГРАФИК ИЗМЕНЕНИЯ MMR
+// ============================================================
+
+class _MmrChartPainter extends CustomPainter {
+  final List<double> values;
+  final Color lineColor;
+  final Color gridColor;
+
+  _MmrChartPainter({
+    required this.values,
+    required this.lineColor,
+    required this.gridColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (values.length < 2) return;
+
+    final gridPaint = Paint()
+      ..color = gridColor
+      ..strokeWidth = 1;
+
+    for (int i = 0; i <= 3; i++) {
+      final y = size.height * i / 3;
+
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+    }
+
+    double minValue = values.reduce((a, b) => a < b ? a : b);
+
+    double maxValue = values.reduce((a, b) => a > b ? a : b);
+
+    if (minValue == maxValue) {
+      maxValue = minValue + 1;
+    }
+
+    final range = maxValue - minValue;
+    final points = <Offset>[];
+
+    for (int i = 0; i < values.length; i++) {
+      final x = size.width * i / (values.length - 1);
+
+      final normalized = (values[i] - minValue) / range;
+
+      final y = size.height - (normalized * (size.height - 12)) - 6;
+
+      points.add(Offset(x, y));
+    }
+
+    final path = Path()..moveTo(points.first.dx, points.first.dy);
+
+    for (int i = 1; i < points.length; i++) {
+      path.lineTo(points[i].dx, points[i].dy);
+    }
+
+    final linePaint = Paint()
+      ..color = lineColor
+      ..strokeWidth = 2.8
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    canvas.drawPath(path, linePaint);
+
+    final pointPaint = Paint()
+      ..color = lineColor
+      ..style = PaintingStyle.fill;
+
+    for (final point in points) {
+      canvas.drawCircle(point, 3.5, pointPaint);
+    }
+
+    final last = points.last;
+
+    canvas.drawCircle(
+      last,
+      6,
+      Paint()..color = lineColor.withValues(alpha: .2),
+    );
+
+    canvas.drawCircle(last, 3.5, pointPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _MmrChartPainter oldDelegate) {
+    return oldDelegate.values != values ||
+        oldDelegate.lineColor != lineColor ||
+        oldDelegate.gridColor != gridColor;
+  }
+}
+
+class _LoadList extends StatefulWidget {
+  const _LoadList(this.load, this.display);
+  final Future<Json> Function() load;
+  final List<Widget> Function(
+    BuildContext context,
+    Json data,
+    VoidCallback reload,
+  )
+  display;
+  @override
+  State<_LoadList> createState() => _LoadListState();
+}
+
+class _LoadListState extends State<_LoadList> {
+  late Future<Json> _data = widget.load();
+  void _reload() {
+    if (mounted) setState(() => _data = widget.load());
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Json>(
+    future: _data,
+    builder: (context, snapshot) {
+      if (snapshot.hasData) {
+        return PageBody(
+          fill: false,
+          maxWidth: 550,
+          children: widget.display(context, snapshot.data!, _reload),
+        );
+      }
+      if (snapshot.hasError) {
+        return PageBody(
+          children: [
+            const Spacer(),
+            muted(context, '${snapshot.error}', center: true),
+            const SizedBox(height: 13),
+            ActionButton('Обновить', _reload, secondary: true),
+            const Spacer(),
+          ],
+        );
+      }
+      return const Center(child: CircularProgressIndicator());
+    },
+  );
+}
+
 class RankingPage extends StatefulWidget {
   const RankingPage(this.session, {super.key});
 
@@ -1165,9 +3299,7 @@ class _RankingPageState extends State<RankingPage> {
     if (!mounted) return;
 
     final request = _load();
-    setState(() {
-      _data = request;
-    });
+    setState(() => _data = request);
 
     try {
       await request;
@@ -1249,6 +3381,10 @@ class _RankingPageState extends State<RankingPage> {
                         ],
                       ];
                       if (desktop) {
+                        final standingsCard = DesktopCard(
+                          child: desktopStack(standings),
+                        );
+                        final portrait = isPortraitTabletLayout(context);
                         return RefreshIndicator(
                           onRefresh: _reload,
                           child: ListView(
@@ -1257,16 +3393,21 @@ class _RankingPageState extends State<RankingPage> {
                             children: [
                               _heading(),
                               const SizedBox(height: 24),
-                              DesktopColumns(
-                                primaryFlex: 5,
-                                secondaryFlex: 2,
-                                primary: DesktopCard(
-                                  child: desktopStack(standings),
+                              if (portrait) ...[
+                                if (current != null) ...[
+                                  _myPosition(current, desktop: true),
+                                  const SizedBox(height: 20),
+                                ],
+                                standingsCard,
+                              ] else
+                                DesktopColumns(
+                                  primaryFlex: 5,
+                                  secondaryFlex: 2,
+                                  primary: standingsCard,
+                                  secondary: current == null
+                                      ? const SizedBox.shrink()
+                                      : _myPosition(current, desktop: true),
                                 ),
-                                secondary: current == null
-                                    ? const SizedBox.shrink()
-                                    : _myPosition(current, desktop: true),
-                              ),
                             ],
                           ),
                         );
@@ -1838,104 +3979,85 @@ class _RankingPageState extends State<RankingPage> {
   }
 }
 
-class HistoryPage extends StatefulWidget {
+class HistoryPage extends StatelessWidget {
   const HistoryPage(this.session, {super.key});
-
   final Session session;
-
-  @override
-  State<HistoryPage> createState() => _HistoryPageState();
-}
-
-class _HistoryPageState extends State<HistoryPage> {
-  late Future<Json> _data = widget.session.loadHistory();
-
-  void _reload() => setState(() => _data = widget.session.loadHistory());
-
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: const Text('История игр'),
-      actions: [
-        IconButton(
-          tooltip: 'Обновить',
-          onPressed: _reload,
-          icon: const Icon(Icons.refresh_rounded),
-        ),
-      ],
-    ),
-    body: FutureBuilder<Json>(
-      future: _data,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return Center(child: muted(context, '${snapshot.error}', center: true));
-        }
-        final data = snapshot.data;
-        if (data == null) return const Center(child: CircularProgressIndicator());
-        final history = (data['history'] as List).map(object);
-        return PageBody(
-          fill: false,
-          maxWidth: isDesktopLayout(context) ? 850 : 550,
-          children: [
-            const SizedBox(height: 10),
-            if (data['notice'] case final String notice) ...[
-              muted(context, notice),
-              const SizedBox(height: 12),
+    appBar: AppBar(title: const Text('История игр')),
+    body: _LoadList(session.loadHistory, (context, data, reload) {
+      final history = (data['history'] as List).map(object).toList();
+      return [
+        const SizedBox(height: 10),
+        if (data['notice'] case final String notice)
+          Row(
+            children: [
+              Expanded(child: muted(context, notice)),
+              IconButton(
+                tooltip: 'Обновить',
+                onPressed: reload,
+                icon: const Icon(Icons.refresh),
+              ),
             ],
-            if (history.isEmpty)
-              muted(context, 'Здесь появятся завершённые партии.'),
-            for (final record in history) ...[
-              _record(context, record),
-              const SizedBox(height: 8),
-            ],
-          ],
-        );
-      },
-    ),
-  );
-
-  Widget _record(BuildContext context, Json record) {
-    final game = Game.fromJson(object(record['game']));
-    final winners = game.winners;
-    final outcome = winners.length == 1
-        ? 'Победил ${game.players[winners.single]}'
-        : 'Ничья';
-    final areas = game.scores2.map(formatArea).join(' / ');
-    final rated = record['rated'] == true;
-    final status = rated ? 'Рейтинговая' : 'Обычная';
-    final details = [
-      status,
-      if (record['mode'] case final String mode when mode != status) mode,
-      game.treasures.isEmpty ? 'Классика' : 'Сокровища',
-    ].join(' · ');
-    return Panel(
-      onTap: () => pushPage(context, ReportPage(game)),
-      child: Row(
-        children: [
-          Icon(
-            rated ? Icons.emoji_events_outlined : Icons.sports_esports_outlined,
-            color: Palette.of(context).red,
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  game.players.join(' · '),
-                  style: const TextStyle(fontWeight: FontWeight.w800),
+        if (history.isEmpty)
+          muted(context, 'Здесь появятся завершённые партии.'),
+        for (final record in history) ...[
+          Builder(
+            builder: (_) {
+              final game = Game.fromJson(object(record['game']));
+              final winners = game.winners;
+              final outcome = winners.length == 1
+                  ? 'Победил ${game.players[winners.single]}'
+                  : 'Ничья';
+              final areas = game.scores2.map(formatArea).join(' / ');
+              final rated = record['rated'] == true;
+              final status = rated ? 'Рейтинговая' : 'Обычная';
+              final mode = record['mode'];
+              final details = [
+                status,
+                if (mode != status) mode,
+                game.treasures.isEmpty ? 'Классика' : 'Сокровища',
+              ].join(' · ');
+              return Panel(
+                onTap: () => pushPage(context, ReportPage(game)),
+                child: Row(
+                  children: [
+                    Icon(
+                      rated
+                          ? Icons.emoji_events_outlined
+                          : Icons.sports_esports_outlined,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            game.players.join(' · '),
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          muted(context, '$outcome · $areas кл²', size: 13),
+                          muted(context, details, size: 13),
+                          muted(
+                            context,
+                            dateLabel(record['time'] as String),
+                            size: 12,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right),
+                  ],
                 ),
-                muted(context, '$outcome · $areas кл²', size: 13),
-                muted(context, details, size: 13),
-                muted(context, dateLabel(record['time'] as String), size: 12),
-              ],
-            ),
+              );
+            },
           ),
-          const Icon(Icons.chevron_right_rounded),
+          const SizedBox(height: 8),
         ],
-      ),
-    );
-  }
+      ];
+    }),
+  );
 }
 
 class FriendsPage extends StatefulWidget {
@@ -1946,12 +4068,10 @@ class FriendsPage extends StatefulWidget {
   State<FriendsPage> createState() => _FriendsPageState();
 }
 
-
 class _FriendsPageState extends State<FriendsPage> {
   Session get session => widget.session;
 
   late Future<Json> _data;
-  int _pending = 0;
   late final Timer _refreshTimer;
 
   final _searchController = TextEditingController();
@@ -1964,9 +4084,7 @@ class _FriendsPageState extends State<FriendsPage> {
     _data = _load();
 
     _refreshTimer = Timer.periodic(const Duration(seconds: 4), (_) {
-      if (session.online &&
-          _pending == 0 &&
-          ModalRoute.of(context)?.isCurrent != false) {
+      if (session.online && ModalRoute.of(context)?.isCurrent == true) {
         unawaited(_reload());
       }
     });
@@ -1980,49 +4098,44 @@ class _FriendsPageState extends State<FriendsPage> {
   }
 
   Future<Json> _load() async {
-    if (!session.online) {
-      return {'notice': 'Войдите в онлайн-аккаунт, чтобы увидеть друзей и запросы.'};
-    }
-    _pending++;
     try {
+      if (!session.online) {
+        return {
+          'notice': 'Войдите в онлайн-аккаунт, чтобы увидеть друзей и запросы.',
+        };
+      }
       return await session.client.call('/friends');
-    } on ApiError catch (error) {
-      return {'notice': error.message};
-    } finally {
-      _pending--;
+    } catch (error) {
+      return {'notice': error.toString()};
     }
   }
 
   Future<void> _reload() async {
-    if (!mounted) return;
-    final request = _load();
     setState(() {
-      _data = request;
+      _data = _load();
     });
-    try {
-      await request;
-    } catch (_) {
-      // The current FutureBuilder displays the error.
-    }
+    await _data;
   }
 
-  Future<void> _addFriend() => showDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      scrollable: true,
-      title: const Text('Добавить в друзья'),
-      content: SizedBox(
-        width: 400,
-        child: _FriendIdForm(session, () => unawaited(_reload())),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Закрыть'),
+  Future<void> _addFriend() async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: const Text('Добавить в друзья'),
+        content: SizedBox(
+          width: 400,
+          child: _FriendIdForm(session, () => unawaited(_reload())),
         ),
-      ],
-    ),
-  );
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Закрыть'),
+          ),
+        ],
+      ),
+    );
+  }
 
   Future<void> _call(
     BuildContext context,
@@ -2036,6 +4149,7 @@ class _FriendsPageState extends State<FriendsPage> {
         throw const ApiError('Запросы доступны в онлайн-аккаунте');
       }
       await session.client.call(route, data);
+
       if (context.mounted) {
         if (message != null) toast(context, message);
         reload();
@@ -2103,7 +4217,6 @@ class _FriendsPageState extends State<FriendsPage> {
         );
         if (confirmed != true || !context.mounted) return;
       }
-
       final response = await session.client.call(
         id != null ? '/rooms/join' : '/rooms/create',
         id != null
@@ -2116,7 +4229,6 @@ class _FriendsPageState extends State<FriendsPage> {
                 if (turnClock) 'turnSeconds': turnSeconds,
               },
       );
-
       if (context.mounted) {
         await pushPage(
           context,
@@ -2128,7 +4240,6 @@ class _FriendsPageState extends State<FriendsPage> {
           ),
         );
       }
-
       if (context.mounted) reload();
     } catch (e) {
       if (context.mounted) toast(context, e);
@@ -2149,20 +4260,12 @@ class _FriendsPageState extends State<FriendsPage> {
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: desktop ? 1100 : 550,
-            ),
+            constraints: BoxConstraints(maxWidth: desktop ? 1100 : 550),
             child: Column(
               children: [
                 // ПОИСК И УПРАВЛЕНИЕ
-
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    18,
-                    15,
-                    18,
-                    0,
-                  ),
+                  padding: const EdgeInsets.fromLTRB(18, 15, 18, 0),
                   child: Row(
                     children: [
                       SizedBox(
@@ -2170,8 +4273,7 @@ class _FriendsPageState extends State<FriendsPage> {
                         height: 50,
                         child: IconButton.outlined(
                           tooltip: 'Назад',
-                          onPressed: () =>
-                              Navigator.maybePop(context),
+                          onPressed: () => Navigator.maybePop(context),
                           style: IconButton.styleFrom(
                             foregroundColor: p.ink,
                             side: BorderSide(color: p.line),
@@ -2202,15 +4304,11 @@ class _FriendsPageState extends State<FriendsPage> {
                             controller: _searchController,
                             onChanged: (value) {
                               setState(() {
-                                _query =
-                                    value.trim().toLowerCase();
+                                _query = value.trim().toLowerCase();
                               });
                             },
                             textInputAction: TextInputAction.search,
-                            style: TextStyle(
-                              color: p.ink,
-                              fontSize: 15,
-                            ),
+                            style: TextStyle(color: p.ink, fontSize: 15),
                             decoration: InputDecoration(
                               hintText: 'Поиск контактов...',
                               hintStyle: TextStyle(
@@ -2222,17 +4320,13 @@ class _FriendsPageState extends State<FriendsPage> {
                                 color: p.muted,
                                 size: 21,
                               ),
-                              prefixIconConstraints:
-                              const BoxConstraints(
+                              prefixIconConstraints: const BoxConstraints(
                                 minWidth: 43,
                               ),
                               suffixIcon: _query.isNotEmpty
                                   ? IconButton(
-                                      tooltip: 'Очистить поиск',
-                                      onPressed: () {
-                                        _searchController.clear();
-                                        setState(() => _query = '');
-                                      },
+                                      onPressed: () =>
+                                          _searchController.clear(),
                                       icon: Icon(
                                         Icons.close_rounded,
                                         size: 18,
@@ -2243,8 +4337,7 @@ class _FriendsPageState extends State<FriendsPage> {
                               border: InputBorder.none,
                               enabledBorder: InputBorder.none,
                               focusedBorder: InputBorder.none,
-                              contentPadding:
-                              const EdgeInsets.symmetric(
+                              contentPadding: const EdgeInsets.symmetric(
                                 vertical: 14,
                               ),
                             ),
@@ -2257,16 +4350,21 @@ class _FriendsPageState extends State<FriendsPage> {
                       if (desktop)
                         SizedBox(
                           height: 50,
-                          child: FilledButton.icon(
-                            onPressed: _addFriend,
-                            icon: const Icon(Icons.person_add_alt_1),
-                            label: const Text('Добавить'),
-                            style: FilledButton.styleFrom(
-                              minimumSize: const Size(0, 50),
-                              maximumSize: const Size(double.infinity, 50),
-                              padding: const EdgeInsets.symmetric(horizontal: 17),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(15),
+                          child: Tooltip(
+                            message: 'Добавить в друзья',
+                            child: FilledButton.icon(
+                              onPressed: _addFriend,
+                              icon: const Icon(Icons.person_add_alt_1),
+                              label: const Text('Добавить'),
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(0, 50),
+                                maximumSize: const Size(double.infinity, 50),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 17,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(15),
+                                ),
                               ),
                             ),
                           ),
@@ -2285,10 +4383,7 @@ class _FriendsPageState extends State<FriendsPage> {
                                 borderRadius: BorderRadius.circular(15),
                               ),
                             ),
-                            icon: const Icon(
-                              Icons.person_add_alt_1,
-                              size: 21,
-                            ),
+                            icon: const Icon(Icons.person_add_alt_1, size: 21),
                           ),
                         ),
                     ],
@@ -2296,55 +4391,44 @@ class _FriendsPageState extends State<FriendsPage> {
                 ),
 
                 // ЗАГОЛОВОК
-
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    22,
-                    23,
-                    22,
-                    17,
-                  ),
+                  padding: const EdgeInsets.fromLTRB(22, 23, 22, 17),
                   child: Row(
                     children: [
                       Expanded(
-                        child: Text(
-                          'Друзья',
-                          style: TextStyle(
-                            color: p.ink,
-                            fontSize: 26,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -.7,
-                          ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Друзья',
+                              style: TextStyle(
+                                color: p.ink,
+                                fontSize: 26,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -.7,
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                      IconButton(
-                        tooltip: 'Обновить',
-                        onPressed: _reload,
-                        icon: const Icon(Icons.refresh_rounded),
                       ),
                     ],
                   ),
                 ),
 
                 // СПИСКИ
-
                 Expanded(
                   child: FutureBuilder<Json>(
                     future: _data,
                     builder: (context, snapshot) {
-                      if (snapshot.connectionState ==
-                          ConnectionState.waiting &&
+                      if (snapshot.connectionState == ConnectionState.waiting &&
                           !snapshot.hasData) {
                         return Center(
-                          child: CircularProgressIndicator(
-                            color: p.red,
-                          ),
+                          child: CircularProgressIndicator(color: p.red),
                         );
                       }
 
                       final (contacts, requests) = _sections(
-                        snapshot.data ??
-                            {'notice': '${snapshot.error}'},
+                        snapshot.data ?? {'notice': '${snapshot.error}'},
                       );
 
                       return RefreshIndicator(
@@ -2352,48 +4436,27 @@ class _FriendsPageState extends State<FriendsPage> {
                         backgroundColor: p.bg,
                         onRefresh: _reload,
                         child: ListView(
-                          padding: const EdgeInsets.fromLTRB(
-                            18,
-                            0,
-                            18,
-                            28,
-                          ),
-                          physics:
-                          const AlwaysScrollableScrollPhysics(),
+                          padding: const EdgeInsets.fromLTRB(18, 0, 18, 28),
+                          physics: const AlwaysScrollableScrollPhysics(),
                           children: [
                             if (desktop)
-                              Row(
-                                crossAxisAlignment:
-                                CrossAxisAlignment.start,
-                                children: [
-                                  Expanded(
-                                    child: _sectionCard(
-                                      context,
-                                      title: 'Контакты',
-                                      subtitle:
-                                      'Ваши друзья и игроки',
-                                      icon: Icons.people_outline_rounded,
-                                      child: Column(
-                                        children: contacts,
-                                      ),
-                                    ),
-                                  ),
-
-                                  const SizedBox(width: 20),
-
-                                  Expanded(
-                                    child: _sectionCard(
-                                      context,
-                                      title: 'Входящие',
-                                      subtitle:
-                                      'Запросы и приглашения',
-                                      icon: Icons.inbox_outlined,
-                                      child: Column(
-                                        children: requests,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                              DesktopColumns(
+                                primaryFlex: 1,
+                                secondaryFlex: 1,
+                                primary: _sectionCard(
+                                  context,
+                                  title: 'Контакты',
+                                  subtitle: 'Ваши друзья и игроки',
+                                  icon: Icons.people_outline_rounded,
+                                  child: Column(children: contacts),
+                                ),
+                                secondary: _sectionCard(
+                                  context,
+                                  title: 'Входящие',
+                                  subtitle: 'Запросы и приглашения',
+                                  icon: Icons.inbox_outlined,
+                                  child: Column(children: requests),
+                                ),
                               )
                             else ...[
                               _sectionCard(
@@ -2401,9 +4464,7 @@ class _FriendsPageState extends State<FriendsPage> {
                                 title: 'Контакты',
                                 subtitle: 'Ваши друзья и игроки',
                                 icon: Icons.people_outline_rounded,
-                                child: Column(
-                                  children: contacts,
-                                ),
+                                child: Column(children: contacts),
                               ),
 
                               const SizedBox(height: 22),
@@ -2413,9 +4474,7 @@ class _FriendsPageState extends State<FriendsPage> {
                                 title: 'Входящие',
                                 subtitle: 'Запросы и приглашения',
                                 icon: Icons.inbox_outlined,
-                                child: Column(
-                                  children: requests,
-                                ),
+                                child: Column(children: requests),
                               ),
                             ],
                           ],
@@ -2437,19 +4496,17 @@ class _FriendsPageState extends State<FriendsPage> {
   // ============================================================
 
   Widget _sectionCard(
-      BuildContext context, {
-        required String title,
-        required String subtitle,
-        required IconData icon,
-        required Widget child,
-      }) {
+    BuildContext context, {
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Widget child,
+  }) {
     final p = Palette.of(context);
 
     return Container(
       decoration: BoxDecoration(
-        color: p.dark
-            ? p.tile.withValues(alpha: .35)
-            : const Color(0xfffffdf9),
+        color: p.dark ? p.tile.withValues(alpha: .35) : const Color(0xfffffdf9),
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: p.line),
       ),
@@ -2457,12 +4514,7 @@ class _FriendsPageState extends State<FriendsPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              16,
-              17,
-              16,
-              15,
-            ),
+            padding: const EdgeInsets.fromLTRB(16, 17, 16, 15),
             child: Row(
               children: [
                 Container(
@@ -2472,19 +4524,14 @@ class _FriendsPageState extends State<FriendsPage> {
                     color: p.red.withValues(alpha: .09),
                     borderRadius: BorderRadius.circular(13),
                   ),
-                  child: Icon(
-                    icon,
-                    color: p.red,
-                    size: 23,
-                  ),
+                  child: Icon(icon, color: p.red, size: 23),
                 ),
 
                 const SizedBox(width: 12),
 
                 Expanded(
                   child: Column(
-                    crossAxisAlignment:
-                    CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         title,
@@ -2498,10 +4545,7 @@ class _FriendsPageState extends State<FriendsPage> {
                       const SizedBox(height: 3),
                       Text(
                         subtitle,
-                        style: TextStyle(
-                          color: p.muted,
-                          fontSize: 12,
-                        ),
+                        style: TextStyle(color: p.muted, fontSize: 12),
                       ),
                     ],
                   ),
@@ -2510,15 +4554,9 @@ class _FriendsPageState extends State<FriendsPage> {
             ),
           ),
 
-          Divider(
-            height: 1,
-            color: p.line,
-          ),
+          Divider(height: 1, color: p.line),
 
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: child,
-          ),
+          Padding(padding: const EdgeInsets.all(12), child: child),
         ],
       ),
     );
@@ -2532,57 +4570,44 @@ class _FriendsPageState extends State<FriendsPage> {
     Iterable<Json> players(String key) =>
         (data[key] as List? ?? const []).map(object);
 
-    final friends = players('friends').toList();
+    final friends = players('friends');
     final pending = players('pending');
     final invites = players('invites');
-    final hasPresence = friends.any((friend) => friend['online'] is bool);
-    final unknown = friends.where((friend) => friend['online'] is! bool);
+    final blocked = players('blocked');
 
     final p = Palette.of(context);
 
     final sections = [
-      if (hasPresence) ...[
-        (
-          'В сети',
-          'Сейчас никого нет в сети',
-          Icons.circle,
-          p.dark ? const Color(0xff83cb9d) : const Color(0xff33794f),
-          friends.where((friend) => friend['online'] == true),
-        ),
-        (
-          'Не в сети',
-          'Нет друзей не в сети',
-          Icons.radio_button_unchecked_rounded,
-          p.muted,
-          friends.where((friend) => friend['online'] == false),
-        ),
-      ],
-      if (!hasPresence || unknown.isNotEmpty)
-        (
-          hasPresence ? 'Статус неизвестен' : 'Ваши друзья',
-          'Список друзей пока пуст.',
-          Icons.people_outline_rounded,
-          p.muted,
-          unknown,
-        ),
+      (
+        'В сети',
+        'Сейчас никого нет в сети',
+        Icons.circle,
+        p.dark ? const Color(0xff83cb9d) : const Color(0xff33794f),
+        friends.where((friend) => friend['online'] == true),
+      ),
+      (
+        'Не в сети',
+        'Нет друзей не в сети',
+        Icons.radio_button_unchecked_rounded,
+        p.muted,
+        friends.where((friend) => friend['online'] != true),
+      ),
+      (
+        'Заблокированные',
+        'Нет заблокированных пользователей',
+        Icons.block_rounded,
+        p.red,
+        blocked,
+      ),
     ];
 
     void reload() => unawaited(_reload());
 
     final contacts = <Widget>[
-      for (final (label, empty, icon, color, members)
-      in sections)
-        _friendGroup(
-          label,
-          empty,
-          icon,
-          color,
-          members,
-          reload,
-        ),
+      for (final (label, empty, icon, color, members) in sections)
+        _friendGroup(label, empty, icon, color, members, reload),
 
-      if (data['notice'] case final String notice)
-        _notice(notice),
+      if (data['notice'] case final String notice) _notice(notice),
     ];
 
     final requests = <Widget>[
@@ -2591,12 +4616,11 @@ class _FriendsPageState extends State<FriendsPage> {
           icon: Icons.inbox_outlined,
           title: 'Пока ничего нет',
           subtitle:
-          'Здесь появятся запросы в друзья '
+              'Здесь появятся запросы в друзья '
               'и приглашения в игру.',
         ),
 
-      if (invites.isNotEmpty)
-        _listHeading('Приглашения в игру'),
+      if (invites.isNotEmpty) _listHeading('Приглашения в игру'),
 
       for (final invite in invites)
         _requestTile(
@@ -2607,28 +4631,16 @@ class _FriendsPageState extends State<FriendsPage> {
               color: p.red.withValues(alpha: .09),
               borderRadius: BorderRadius.circular(13),
             ),
-            child: Icon(
-              Icons.sports_esports_outlined,
-              color: p.red,
-            ),
+            child: Icon(Icons.sports_esports_outlined, color: p.red),
           ),
-          title: invite['treasures'] == true
-              ? '${invite['name']} приглашает в игру с сокровищами'
-              : '${invite['name']} приглашает в игру',
-          subtitle: switch (invite['turnSeconds']) {
-            final int seconds when seconds > 0 => '$seconds сек. на ход',
-            _ => 'Приглашение в дружескую игру',
-          },
+          title: '${invite['name']} приглашает в игру',
+          subtitle: 'Приглашение в дружескую игру',
           actions: [
             _actionButton(
               icon: Icons.check_rounded,
               tooltip: 'Принять',
               color: const Color(0xff33794f),
-              onTap: () => _play(
-                context,
-                reload,
-                id: invite['room'] as String,
-              ),
+              onTap: () => _play(context, reload, id: invite['room'] as String),
             ),
             _actionButton(
               icon: Icons.close_rounded,
@@ -2645,16 +4657,12 @@ class _FriendsPageState extends State<FriendsPage> {
           ],
         ),
 
-      if (pending.isNotEmpty)
-        _listHeading('Запросы в друзья'),
+      if (pending.isNotEmpty) _listHeading('Запросы в друзья'),
 
       for (final player in pending)
         _requestTile(
-          leading: Avatar(
-            value: player['avatar'] as String? ?? '',
-            size: 44,
-          ),
-          title: _playerName(player),
+          leading: Avatar(value: player['avatar'] as String? ?? '', size: 44),
+          title: '${player['name']}',
           subtitle: 'ID ${player['id']}',
           actions: [
             _actionButton(
@@ -2664,10 +4672,7 @@ class _FriendsPageState extends State<FriendsPage> {
               onTap: () => _call(
                 context,
                 '/friends/answer',
-                {
-                  'id': player['id'],
-                  'accept': true,
-                },
+                {'id': player['id'], 'accept': true},
                 reload,
                 'Запрос принят',
               ),
@@ -2679,10 +4684,7 @@ class _FriendsPageState extends State<FriendsPage> {
               onTap: () => _call(
                 context,
                 '/friends/answer',
-                {
-                  'id': player['id'],
-                  'accept': false,
-                },
+                {'id': player['id'], 'accept': false},
                 reload,
                 'Запрос отклонён',
               ),
@@ -2692,11 +4694,6 @@ class _FriendsPageState extends State<FriendsPage> {
     ];
 
     return (contacts, requests);
-  }
-
-  String _playerName(Json player) {
-    final name = player['name'] as String?;
-    return name == null || name.isEmpty ? '${player['login']}' : name;
   }
 
   // ============================================================
@@ -2737,32 +4734,33 @@ class _FriendsPageState extends State<FriendsPage> {
   // ============================================================
 
   Widget _friendGroup(
-      String label,
-      String empty,
-      IconData icon,
-      Color color,
-      Iterable<Json> members,
-      VoidCallback reload,
-      ) {
+    String label,
+    String empty,
+    IconData icon,
+    Color color,
+    Iterable<Json> members,
+    VoidCallback reload,
+  ) {
     final searching = _query.isNotEmpty;
 
     final matches = members.where((player) {
       if (!searching) return true;
 
-      return [player['name'], player['id']].any(
-            (value) =>
-        value is String &&
-            value.toLowerCase().contains(_query),
-      );
+      return [
+        player['name'],
+        player['id'],
+      ].any((value) => value is String && value.toLowerCase().contains(_query));
     }).toList();
 
     final p = Palette.of(context);
+
+    final blocked = icon == Icons.block_rounded;
 
     final background = p.dark
         ? p.tile.withValues(alpha: .45)
         : const Color(0xfffffdf9);
 
-    final keyQuery = !searching ? 'all' : matches.isEmpty ? 'empty' : 'matches';
+    final keyQuery = searching ? _query : 'all';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -2780,20 +4778,10 @@ class _FriendsPageState extends State<FriendsPage> {
           splashFactory: InkRipple.splashFactory,
         ),
         child: ExpansionTile(
-          key: PageStorageKey(
-            'friend-group-$label-$keyQuery',
-          ),
-          initiallyExpanded: matches.isNotEmpty,
-          tilePadding: const EdgeInsets.symmetric(
-            horizontal: 13,
-            vertical: 5,
-          ),
-          childrenPadding: const EdgeInsets.fromLTRB(
-            12,
-            0,
-            12,
-            10,
-          ),
+          key: PageStorageKey('friend-group-$label-$keyQuery'),
+          initiallyExpanded: searching && matches.isNotEmpty,
+          tilePadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 5),
+          childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
           backgroundColor: background,
           collapsedBackgroundColor: background,
           shape: const RoundedRectangleBorder(),
@@ -2807,11 +4795,7 @@ class _FriendsPageState extends State<FriendsPage> {
               color: color.withValues(alpha: .10),
               borderRadius: BorderRadius.circular(11),
             ),
-            child: Icon(
-              icon,
-              size: 19,
-              color: color,
-            ),
+            child: Icon(icon, size: 19, color: color),
           ),
           title: Row(
             children: [
@@ -2847,19 +4831,12 @@ class _FriendsPageState extends State<FriendsPage> {
             ],
           ),
           children: [
-            Divider(
-              height: 1,
-              color: p.line,
-            ),
+            Divider(height: 1, color: p.line),
 
             if (matches.isEmpty)
               _emptyState(
-                icon: searching
-                    ? Icons.search_off_rounded
-                    : icon,
-                title: searching
-                    ? 'Ничего не найдено'
-                    : empty,
+                icon: searching ? Icons.search_off_rounded : icon,
+                title: searching ? 'Ничего не найдено' : empty,
                 subtitle: searching
                     ? 'Попробуйте изменить поисковый запрос'
                     : null,
@@ -2867,17 +4844,9 @@ class _FriendsPageState extends State<FriendsPage> {
               ),
 
             for (int i = 0; i < matches.length; i++) ...[
-              _friendTile(
-                matches[i],
-                reload: reload,
-              ),
+              _friendTile(matches[i], blocked: blocked, reload: reload),
               if (i != matches.length - 1)
-                Divider(
-                  height: 1,
-                  color: p.line,
-                  indent: 55,
-                  endIndent: 5,
-                ),
+                Divider(height: 1, color: p.line, indent: 55, endIndent: 5),
             ],
           ],
         ),
@@ -2890,35 +4859,30 @@ class _FriendsPageState extends State<FriendsPage> {
   // ============================================================
 
   Widget _friendTile(
-      Json player, {
-        required VoidCallback reload,
-      }) {
+    Json player, {
+    required bool blocked,
+    required VoidCallback reload,
+  }) {
     final p = Palette.of(context);
 
-    final online = player['online'];
-    final id = player['id'] as String;
-    final name = _playerName(player);
+    final online = player['online'] == true;
+    final id = player['id']?.toString() ?? '';
+    final name = player['name']?.toString() ?? 'Игрок';
 
-    final statusColor = online == true
+    final statusColor = online
         ? (p.dark ? const Color(0xff83cb9d) : const Color(0xff33794f))
         : p.muted;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 3,
-        vertical: 8,
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 8),
       child: Row(
         children: [
           Stack(
             clipBehavior: Clip.none,
             children: [
-              Avatar(
-                value: player['avatar'] as String? ?? '',
-                size: 43,
-              ),
+              Avatar(value: player['avatar'] as String? ?? '', size: 43),
 
-              if (online is bool)
+              if (!blocked)
                 Positioned(
                   right: -1,
                   bottom: -1,
@@ -2956,31 +4920,33 @@ class _FriendsPageState extends State<FriendsPage> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  online == true ? 'ID $id · В сети' : 'ID $id',
+                  blocked
+                      ? 'ID $id · Заблокирован'
+                      : online
+                      ? 'ID $id · В сети'
+                      : 'ID $id',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: p.muted,
-                    fontSize: 11.5,
-                  ),
+                  style: TextStyle(color: p.muted, fontSize: 11.5),
                 ),
               ],
             ),
           ),
 
-          IconButton.filledTonal(
-            tooltip: 'Пригласить в игру',
-            onPressed: () => _play(context, reload, friend: id),
-            style: IconButton.styleFrom(
-              backgroundColor: p.red.withValues(alpha: .09),
-              foregroundColor: p.red,
-              minimumSize: const Size(41, 41),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+          if (!blocked)
+            IconButton.filledTonal(
+              tooltip: 'Пригласить в игру',
+              onPressed: () => _play(context, reload, friend: id),
+              style: IconButton.styleFrom(
+                backgroundColor: p.red.withValues(alpha: .09),
+                foregroundColor: p.red,
+                minimumSize: const Size(41, 41),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
+              icon: const Icon(Icons.sports_esports_outlined, size: 20),
             ),
-            icon: const Icon(Icons.sports_esports_outlined, size: 20),
-          ),
         ],
       ),
     );
@@ -3024,13 +4990,7 @@ class _FriendsPageState extends State<FriendsPage> {
                   ),
                 ),
                 const SizedBox(height: 4),
-                Text(
-                  subtitle,
-                  style: TextStyle(
-                    color: p.muted,
-                    fontSize: 11,
-                  ),
-                ),
+                Text(subtitle, style: TextStyle(color: p.muted, fontSize: 11)),
               ],
             ),
           ),
@@ -3100,11 +5060,7 @@ class _FriendsPageState extends State<FriendsPage> {
               color: p.tile,
               borderRadius: BorderRadius.circular(15),
             ),
-            child: Icon(
-              icon,
-              size: compact ? 19 : 25,
-              color: p.muted,
-            ),
+            child: Icon(icon, size: compact ? 19 : 25, color: p.muted),
           ),
 
           const SizedBox(height: 11),
@@ -3124,11 +5080,7 @@ class _FriendsPageState extends State<FriendsPage> {
             Text(
               subtitle,
               textAlign: TextAlign.center,
-              style: TextStyle(
-                color: p.muted,
-                fontSize: 11.5,
-                height: 1.4,
-              ),
+              style: TextStyle(color: p.muted, fontSize: 11.5, height: 1.4),
             ),
           ],
         ],
@@ -3149,26 +5101,19 @@ class _FriendsPageState extends State<FriendsPage> {
       decoration: BoxDecoration(
         color: p.red.withValues(alpha: .07),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: p.red.withValues(alpha: .2),
-        ),
+        border: Border.all(color: p.red.withValues(alpha: .2)),
       ),
       child: Row(
         children: [
-          Icon(
-            Icons.error_outline_rounded,
-            color: p.red,
-            size: 21,
-          ),
+          Icon(Icons.error_outline_rounded, color: p.red, size: 21),
           const SizedBox(width: 10),
           Expanded(
-            child: Text(
-              notice,
-              style: TextStyle(
-                color: p.ink,
-                fontSize: 12,
-              ),
-            ),
+            child: Text(notice, style: TextStyle(color: p.ink, fontSize: 12)),
+          ),
+          IconButton(
+            tooltip: 'Обновить',
+            onPressed: _reload,
+            icon: Icon(Icons.refresh_rounded, color: p.red),
           ),
         ],
       ),
@@ -3189,6 +5134,7 @@ class _FriendIdForm extends StatefulWidget {
 class _FriendIdFormState extends State<_FriendIdForm> {
   final _id = TextEditingController();
   bool _busy = false;
+  String? _error;
   Json? _result;
   String? _searchedId;
 
@@ -3219,17 +5165,20 @@ class _FriendIdFormState extends State<_FriendIdForm> {
     if (_busy) return;
     final id = _enteredId;
     if (!RegExp(r'^[A-Z0-9]{8}$').hasMatch(id)) {
-      toast(context, 'Введите ID из восьми букв или цифр');
+      setState(() => _error = 'Введите ID из восьми букв или цифр');
       return;
     }
     setState(() {
       _busy = true;
+      _error = null;
       if (!send) _result = null;
     });
     try {
       if (!await widget.session.connectOnline(interactive: true)) {
         if (mounted) {
-          toast(context, 'Для поиска друзей нужно подключение к интернету');
+          setState(
+            () => _error = 'Для поиска друзей нужно подключение к интернету',
+          );
         }
         return;
       }
@@ -3241,7 +5190,7 @@ class _FriendIdFormState extends State<_FriendIdForm> {
       }
       final client = widget.session.client;
       if (id == widget.session.profile?['id']) {
-        toast(context, 'Это ваш ID');
+        setState(() => _error = 'Это ваш ID');
         return;
       }
       if (send) {
@@ -3270,7 +5219,7 @@ class _FriendIdFormState extends State<_FriendIdForm> {
         }
       }
     } catch (error) {
-      if (mounted) toast(context, error);
+      if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -3303,7 +5252,20 @@ class _FriendIdFormState extends State<_FriendIdForm> {
           onSubmit: _find,
         ),
         const SizedBox(height: 8),
-        ActionButton('Найти по ID', _busy ? null : _find),
+        Row(
+          children: [
+            Expanded(child: ActionButton('Найти по ID', _busy ? null : _find)),
+            IconButton(
+              tooltip: 'Обновить',
+              icon: const Icon(Icons.refresh),
+              onPressed: widget.reload,
+            ),
+          ],
+        ),
+        if (_error case final String error) ...[
+          const SizedBox(height: 8),
+          Text(error, style: TextStyle(color: Palette.of(context).red)),
+        ],
         if (player != null || note != null) ...[
           const SizedBox(height: 8),
           Panel(
