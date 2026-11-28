@@ -1,0 +1,33 @@
+name: DotWar Linux server bundle
+on:
+  workflow_dispatch:
+  push:
+    branches: [R-branch]
+    paths: ['.github/workflows/dotwar-server.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: '3.11.4'
+      - name: Test and compile server
+        working-directory: dotwar/core
+        run: |
+          dart pub get --enforce-lockfile
+          dart run tool/smoke.dart
+          dart build cli --target=bin/server.dart --output=build/server
+      - name: Pack Linux binary with native C++ library
+        working-directory: dotwar
+        run: |
+          mkdir -p release
+          tar -C core/build/server/bundle -czf release/DotWar-LinuxServer-x64.tar.gz bin lib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DotWar-LinuxServer-x64
+          path: dotwar/release/DotWar-LinuxServer-x64.tar.gz
+          if-no-files-found: error
