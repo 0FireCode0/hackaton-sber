@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:ui' as ui;
 
-import 'package:dotwar_core/server.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -42,70 +41,29 @@ class _AuthPageState extends State<AuthPage> {
     });
   }
 
-  Future<String?> _register() async {
-    final session = widget.session;
-    final client = session.client;
-    final email = _email.text.trim();
-    final password = _password.text;
-    final identity = {'login': _login.text, 'email': email};
-    Future<String> send([String? previous]) async {
-      final response = await client.call('/register/start', {
-        ...identity,
-        'challengeId': ?previous,
-      });
-      return response['challengeId'] as String;
-    }
-
-    final challenge = await send();
-    if (!mounted) return null;
-    return showDialog<String>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => _EmailCodeDialog<String?>(
-        email: email,
-        challenge: challenge,
-        resend: send,
-        confirm: (id, code) {
-          if (session.client != client) {
-            throw const ApiError('Подключение изменилось. Начните заново');
-          }
-          return session.authenticate('/register/confirm', {
-            ...identity,
-            'password': password,
-            'challengeId': id,
-            'code': code,
-          });
-        },
-      ),
-    );
-  }
-
   Future<void> _submit() async {
     if (_busy) return;
-    if (_mode == AuthMode.register) {
-      if (_password.text != _repeat.text) {
-        toast(context, 'Пароли не совпадают');
-        return;
-      }
-      if (_password.text.length < 8 || _password.text.length > 128) {
-        toast(context, 'Пароль должен содержать от 8 до 128 символов');
-        return;
-      }
+    if (_mode == AuthMode.register && _password.text != _repeat.text) {
+      toast(context, 'Пароли не совпадают');
+      return;
     }
     FocusScope.of(context).unfocus();
     final navigator = Navigator.of(context);
     setState(() => _busy = true);
     try {
-      final recovery = _mode == AuthMode.register
-          ? await _register()
-          : await widget.session.authenticate(
-              _mode == AuthMode.login ? '/login' : '/recover',
-              {
-                'login': _login.text,
-                'password': _password.text,
-                'recovery': _code.text,
-              },
-            );
+      final recovery = await widget.session.authenticate(
+        switch (_mode) {
+          AuthMode.login => '/login',
+          AuthMode.register => '/register',
+          AuthMode.recover => '/recover',
+        },
+        {
+          'login': _login.text,
+          'email': _email.text,
+          'password': _password.text,
+          'recovery': _code.text,
+        },
+      );
       if (recovery != null && navigator.mounted) {
         await showDialog<void>(
           context: navigator.context,
@@ -161,7 +119,11 @@ class _AuthPageState extends State<AuthPage> {
     return Scaffold(
       body: PageBody(
         desktopAside: const BrandShowcase(),
-        bottom: desktop ? 16 : compact ? 8 : 20,
+        bottom: desktop
+            ? 16
+            : compact
+            ? 8
+            : 20,
         top: desktop ? headerInset(context) : 18,
         children: [
           Brand(
@@ -172,13 +134,25 @@ class _AuthPageState extends State<AuthPage> {
               widget.session.toggleTheme,
             ),
           ),
-          SizedBox(height: desktop ? 58 : compact ? 22 : 43),
+          SizedBox(
+            height: desktop
+                ? 58
+                : compact
+                ? 22
+                : 43,
+          ),
           title(switch (_mode) {
             AuthMode.login => 'Вход',
             AuthMode.register => 'Регистрация',
             AuthMode.recover => 'Восстановление',
           }, fontSize: desktop ? 32.0 : 29.0),
-          SizedBox(height: desktop ? 43 : compact ? 16 : 32),
+          SizedBox(
+            height: desktop
+                ? 43
+                : compact
+                ? 16
+                : 32,
+          ),
           AutofillGroup(
             child: Column(
               children: [
@@ -190,7 +164,13 @@ class _AuthPageState extends State<AuthPage> {
                       : Icons.mail_outline_rounded,
                 ),
                 if (register) ...[
-                  SizedBox(height: desktop ? 16 : compact ? 9 : 16),
+                  SizedBox(
+                    height: desktop
+                        ? 16
+                        : compact
+                        ? 9
+                        : 16,
+                  ),
                   Field(
                     _email,
                     'Почта',
@@ -199,10 +179,22 @@ class _AuthPageState extends State<AuthPage> {
                   ),
                 ],
                 if (recover) ...[
-                  SizedBox(height: desktop ? 16 : compact ? 9 : 16),
+                  SizedBox(
+                    height: desktop
+                        ? 16
+                        : compact
+                        ? 9
+                        : 16,
+                  ),
                   Field(_code, 'Код восстановления', Icons.key_rounded),
                 ],
-                SizedBox(height: desktop ? 16 : compact ? 9 : 16),
+                SizedBox(
+                  height: desktop
+                      ? 16
+                      : compact
+                      ? 9
+                      : 16,
+                ),
                 Field(
                   _password,
                   recover ? 'Новый пароль' : 'Пароль',
@@ -236,7 +228,7 @@ class _AuthPageState extends State<AuthPage> {
             _busy
                 ? 'Подождите…'
                 : register
-                ? 'Получить код'
+                ? 'Создать аккаунт'
                 : recover
                 ? 'Изменить пароль'
                 : 'Войти',
@@ -292,110 +284,6 @@ class _AuthPageState extends State<AuthPage> {
       ),
     );
   }
-}
-
-class _EmailCodeDialog<T> extends StatefulWidget {
-  const _EmailCodeDialog({
-    required this.email,
-    required this.challenge,
-    required this.resend,
-    required this.confirm,
-  });
-
-  final String email;
-  final String challenge;
-  final Future<String> Function(String) resend;
-  final Future<T> Function(String, String) confirm;
-
-  @override
-  State<_EmailCodeDialog<T>> createState() => _EmailCodeDialogState<T>();
-}
-
-class _EmailCodeDialogState<T> extends State<_EmailCodeDialog<T>> {
-  final _code = TextEditingController();
-  late String _challenge = widget.challenge;
-  bool _busy = false;
-  String? _error;
-
-  @override
-  void dispose() {
-    _code.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit({bool resend = false}) async {
-    if (_busy) return;
-    if (!resend && _code.text.length != 6) {
-      setState(() => _error = 'Введите шестизначный код');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      if (resend) {
-        final challenge = await widget.resend(_challenge);
-        if (!mounted) return;
-        _challenge = challenge;
-        _code.clear();
-      } else {
-        final verified = await widget.confirm(_challenge, _code.text);
-        if (mounted) Navigator.of(context).pop(verified);
-      }
-    } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !_busy,
-    child: AlertDialog(
-      scrollable: true,
-      title: const Text('Подтвердите почту'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Мы отправили код на ${widget.email}. Он действует 10 минут.'),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _code,
-            autofocus: true,
-            enabled: !_busy,
-            keyboardType: TextInputType.number,
-            autofillHints: const [AutofillHints.oneTimeCode],
-            inputFormatters: [
-              FilteringTextInputFormatter.digitsOnly,
-              LengthLimitingTextInputFormatter(6),
-            ],
-            decoration: InputDecoration(
-              labelText: 'Код из письма',
-              errorText: _error,
-            ),
-            onSubmitted: (_) => _submit(),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: _busy ? null : () => Navigator.of(context).pop(),
-          child: const Text('Отмена'),
-        ),
-        TextButton(
-          onPressed: _busy ? null : () => _submit(resend: true),
-          child: const Text('Отправить ещё раз'),
-        ),
-        FilledButton(
-          onPressed: _busy ? null : _submit,
-          child: const Text('Подтвердить'),
-        ),
-      ],
-    ),
-  );
 }
 
 class ProfileForm extends StatefulWidget {
@@ -460,44 +348,6 @@ class _ProfileFormState extends State<ProfileForm> {
     }
   }
 
-  Future<void> _verifyEmail(String email) async {
-    if (_busy) return;
-    final session = widget.session;
-    final client = session.client;
-    Future<String> send([String? previous]) async {
-      final response = await client.call('/profile/email/start', {
-        'challengeId': ?previous,
-      });
-      return response['challengeId'] as String;
-    }
-
-    setState(() => _busy = true);
-    try {
-      final challenge = await send();
-      if (!mounted) return;
-      await showDialog<bool>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) => _EmailCodeDialog<bool>(
-          email: email,
-          challenge: challenge,
-          resend: send,
-          confirm: (id, code) async {
-            if (session.client != client) {
-              throw const ApiError('Подключение изменилось. Начните заново');
-            }
-            await session.confirmEmail(id, code);
-            return true;
-          },
-        ),
-      );
-    } catch (error) {
-      if (mounted) toast(context, error);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(context);
@@ -509,9 +359,12 @@ class _ProfileFormState extends State<ProfileForm> {
           ? null
           : AppBar(title: const Text('Редактирование профиля')),
       body: PageBody(
-        fill: false,
         desktopAside: widget.setup ? const BrandShowcase() : null,
-        bottom: desktop ? 16 : compact ? 8 : 20,
+        bottom: desktop
+            ? 16
+            : compact
+            ? 8
+            : 20,
         top: widget.setup ? headerInset(context) : 12,
         children: [
           if (widget.setup) ...[
@@ -523,17 +376,41 @@ class _ProfileFormState extends State<ProfileForm> {
                 widget.session.toggleTheme,
               ),
             ),
-            SizedBox(height: desktop ? 58 : compact ? 20 : 40),
+            SizedBox(
+              height: desktop
+                  ? 58
+                  : compact
+                  ? 20
+                  : 40,
+            ),
             title('Настройка профиля', fontSize: desktop ? 32 : 27),
             const SizedBox(height: 8),
-            muted(context, 'Заполните данные один раз', center: true, size: desktop ? 17 : 16),
-            SizedBox(height: desktop ? 27 : compact ? 14 : 20),
+            muted(
+              context,
+              'Заполните данные один раз',
+              center: true,
+              size: desktop ? 17 : 16,
+            ),
+            SizedBox(
+              height: desktop
+                  ? 27
+                  : compact
+                  ? 14
+                  : 20,
+            ),
           ],
           Center(
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                Avatar(value: _avatar, size: desktop ? 156 : compact ? 94 : 136),
+                Avatar(
+                  value: _avatar,
+                  size: desktop
+                      ? 156
+                      : compact
+                      ? 94
+                      : 136,
+                ),
                 Positioned(
                   right: -3,
                   bottom: 0,
@@ -557,7 +434,13 @@ class _ProfileFormState extends State<ProfileForm> {
               ],
             ),
           ),
-          SizedBox(height: desktop ? 27 : compact ? 14 : 22),
+          SizedBox(
+            height: desktop
+                ? 27
+                : compact
+                ? 14
+                : 22,
+          ),
           Field(
             _name,
             'Никнейм',
@@ -574,34 +457,13 @@ class _ProfileFormState extends State<ProfileForm> {
               ),
             ),
           ),
-          ListenableBuilder(
-            listenable: widget.session,
-            builder: (context, _) {
-              final email = widget.session.profile?['email'] as String? ?? '';
-              if (!widget.session.online || email.isEmpty) {
-                return const SizedBox.shrink();
-              }
-              final verified = widget.session.profile?['emailVerifiedAt'] != null;
-              return Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.mail_outline_rounded),
-                  title: Text(email),
-                  subtitle: Text(
-                    verified ? 'Почта подтверждена' : 'Почта не подтверждена',
-                  ),
-                  trailing: verified
-                      ? const Icon(Icons.verified_outlined)
-                      : TextButton(
-                          onPressed: _busy ? null : () => _verifyEmail(email),
-                          child: const Text('Подтвердить'),
-                        ),
-                ),
-              );
-            },
+          SizedBox(
+            height: desktop
+                ? 31
+                : compact
+                ? 15
+                : 24,
           ),
-          SizedBox(height: desktop ? 31 : compact ? 15 : 24),
           const Text(
             'Общение в игре',
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
@@ -638,6 +500,7 @@ class _ProfileFormState extends State<ProfileForm> {
               ],
             ),
           ),
+          const Spacer(),
           SizedBox(height: compact ? 10 : 25),
           ActionButton(
             _busy

@@ -271,18 +271,6 @@ class Session extends ChangeNotifier {
     return credentials['recovery'] as String?;
   }
 
-  Future<void> confirmEmail(String challengeId, String code) async {
-    final target = client;
-    final response = await target.call('/profile/email/confirm', {
-      'challengeId': challengeId,
-      'code': code,
-    });
-    if (client == target) {
-      profile = object(response['profile']);
-      _notify();
-    }
-  }
-
   Future<void> saveProfile(
     String name,
     String avatar,
@@ -310,13 +298,13 @@ class Session extends ChangeNotifier {
     }
   }
 
-  Future<Json> _callDeviceHistory(String route, Json data, String? owner) async {
-    Future<Json> call() => _local.dispatch(
-      route,
-      data,
-      _device.token,
-      localHistoryOwner: owner,
-    );
+  Future<Json> _callDeviceHistory(
+    String route,
+    Json data,
+    String? owner,
+  ) async {
+    Future<Json> call() =>
+        _local.dispatch(route, data, _device.token, localHistoryOwner: owner);
     try {
       return await call();
     } on ApiError catch (error) {
@@ -361,7 +349,10 @@ class Session extends ChangeNotifier {
       if (local.isEmpty || remote == null) return;
       final result = await remote.call('/history');
       final ids = {for (final item in result['history'] as List) item['id']};
-      await _uploadHistory(owner, local.where((item) => !ids.contains(item['id'])));
+      await _uploadHistory(
+        owner,
+        local.where((item) => !ids.contains(item['id'])),
+      );
     } on ApiError {
       // The account will reconcile next time it reads history.
     } on FileSystemException {
@@ -399,16 +390,19 @@ class Session extends ChangeNotifier {
     };
     if (owner != null && remote != null && notice == null) {
       final ids = {for (final item in canonical) item['id']};
-      unawaited(_uploadHistory(
-        owner,
-        scoped.where((item) => !ids.contains(item['id'])),
-      ));
+      unawaited(
+        _uploadHistory(
+          owner,
+          scoped.where((item) => !ids.contains(item['id'])),
+        ),
+      );
     }
     final sorted = [
       for (final item in byId.values)
         (
-          DateTime.tryParse(item['time'] as String? ?? '')
-                  ?.microsecondsSinceEpoch ??
+          DateTime.tryParse(
+                item['time'] as String? ?? '',
+              )?.microsecondsSinceEpoch ??
               0,
           item,
         ),

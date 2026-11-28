@@ -10,7 +10,11 @@ void check(bool accepted, String step) {
   if (!accepted) throw StateError(step);
 }
 
-Future<void> expectApiError(Future<Json> action, int status, String step) async {
+Future<void> expectApiError(
+  Future<Json> action,
+  int status,
+  String step,
+) async {
   try {
     await action;
   } on ApiError catch (error) {
@@ -18,58 +22,6 @@ Future<void> expectApiError(Future<Json> action, int status, String step) async 
     return;
   }
   throw StateError(step);
-}
-
-String incorrectCode(String correct) =>
-    correct == '000000' ? '000001' : '000000';
-
-Future<void> exerciseEmailCodes() async {
-  var now = DateTime.utc(2026);
-  late String delivered;
-  final server = DotWarServer(
-    sendEmailCode: (_, code) async {
-      delivered = code;
-    },
-    emailClock: () => now,
-  );
-  const identity = {'login': 'mailtest', 'email': 'mailtest@example.test'};
-  Future<Json> start([Json previous = const {}]) =>
-      server.dispatch('/register/start', {...identity, ...previous}, null);
-  Future<Json> confirm(Json challenge, String code) => server.dispatch(
-    '/register/confirm',
-    {...identity, ...challenge, 'code': code, 'password': 'test-password'},
-    null,
-  );
-
-  await expectApiError(
-    DotWarServer().dispatch('/register/start', identity, null),
-    503,
-    'not configured: registration must not bypass verification',
-  );
-  final first = await start();
-  final firstCode = delivered;
-  await expectApiError(start(), 429, 'cannot resend immediately');
-  now = now.add(const Duration(minutes: 1));
-  final second = await start(first);
-  await expectApiError(confirm(first, firstCode), 400, 'resend invalidates code');
-  await expectApiError(
-    confirm(second, firstCode),
-    400,
-    'the replacement challenge does not accept the old code',
-  );
-  for (var i = 0; i < 4; i++) {
-    await expectApiError(
-      confirm(second, incorrectCode(delivered)),
-      400,
-      'wrong verification code',
-    );
-  }
-  await expectApiError(confirm(second, delivered), 400, 'attempts exhausted');
-  now = now.add(const Duration(minutes: 1));
-  final third = await start();
-  now = now.add(const Duration(minutes: 10));
-  await expectApiError(confirm(third, delivered), 400, 'verification expired');
-  await expectApiError(start(), 429, 'hourly email send quota');
 }
 
 void exerciseTurnRules() {
@@ -262,11 +214,15 @@ void exerciseTurnClock() {
   bonus.tap(5);
   bonus.pass();
   check(
-    bonus.active == 0 && bonus.bonusTurn && bonus.turnDeadline! > originalDeadline,
+    bonus.active == 0 &&
+        bonus.bonusTurn &&
+        bonus.turnDeadline! > originalDeadline,
     'a capture starts a fresh clock for the human bonus turn',
   );
   check(
-    bonus.expireTurn(DateTime.fromMillisecondsSinceEpoch(bonus.turnDeadline!)) &&
+    bonus.expireTurn(
+          DateTime.fromMillisecondsSinceEpoch(bonus.turnDeadline!),
+        ) &&
         bonus.active == 1 &&
         !bonus.bonusTurn,
     'timing out a bonus passes the turn to the next player',
@@ -333,7 +289,10 @@ void exerciseHardBot() {
 }
 
 void exerciseTreasureReplay() {
-  final generated = Game.withTreasures(10, ['Первый', 'Второй'], random: Random(7));
+  final generated = Game.withTreasures(10, [
+    'Первый',
+    'Второй',
+  ], random: Random(7));
   check(
     generated.treasures.length == 10 &&
         generated.treasures.toSet().length == 10 &&
@@ -475,7 +434,6 @@ Future<void> main() async {
   exerciseTurnClock();
   exerciseHardBot();
   exerciseTreasureReplay();
-  await exerciseEmailCodes();
   final then = Game(4, ['Ход 1', 'Ход 2', 'Ход 3']);
   then.tap(0);
   then.cancel();
@@ -490,12 +448,7 @@ Future<void> main() async {
 
   final directory = await Directory.systemTemp.createTemp('dotwar-smoke-');
   final state = File('${directory.path}/storage.json');
-  final mailbox = <String, String>{};
-  Future<void> sendCode(String email, String code) async {
-    mailbox[email] = code;
-  }
-
-  final server = DotWarServer(file: state, sendEmailCode: sendCode);
+  final server = DotWarServer(file: state);
   await server.listen(InternetAddress.loopbackIPv4, 0);
   final uri = Uri.parse('http://127.0.0.1:${server.port}');
   final clients = [DotWarClient.network(uri), DotWarClient.network(uri)];
@@ -506,40 +459,17 @@ Future<void> main() async {
       'HTTP health endpoint',
     );
     for (final (i, client) in clients.indexed) {
-      final email = 'player$i@example.test';
-      final identity = {'login': 'player$i', 'email': email};
-      final challenge = await client.call('/register/start', identity);
-      final code = mailbox[email]!;
       final registration = {
-        ...identity,
-        ...challenge,
+        'login': 'player$i',
+        'email': 'player$i@example.test',
         'password': 'temporary-password-$i',
       };
+      final auth = await client.call('/register', registration);
+      check(auth['recovery'] is String, 'registration returns recovery code');
       await expectApiError(
-        client.call('/register/confirm', {
-          ...registration,
-          'code': incorrectCode(code),
-        }),
-        400,
-        'incorrect code must not register',
-      );
-      final auth = await client.call('/register/confirm', {
-        ...registration,
-        'code': code,
-      });
-      check(
-        object(auth['profile'])['emailVerifiedAt'] != null &&
-            auth['recovery'] is String,
-        'registration confirms the email and returns the recovery code',
-      );
-      await expectApiError(
-        client.call('/register/confirm', {
-          ...registration,
-          'login': 'replay$i',
-          'code': code,
-        }),
+        client.call('/register', {...registration, 'login': 'duplicate$i'}),
         409,
-        'successful confirmation cannot register a second account',
+        'email still needs to be unique',
       );
       client.token = auth['token'] as String;
       ids.add(object(auth['profile'])['id'] as String);
@@ -664,10 +594,6 @@ Future<void> main() async {
       object(persisted['profile'])['mmr'] == 125,
       'ratings and sessions persist across restarts',
     );
-    check(
-      object(persisted['profile'])['emailVerifiedAt'] != null,
-      'verified email persists across restarts',
-    );
     final archived = [
       for (final client in clients)
         object(
@@ -689,33 +615,6 @@ Future<void> main() async {
       'both participants can open the archived result after server restart',
     );
 
-    final oldSnapshot = object(jsonDecode(await state.readAsString()));
-    final oldAccounts = object(oldSnapshot['accounts']);
-    for (final account in oldAccounts.values) {
-      (account as Map).remove('emailVerifiedAt');
-    }
-    final oldFile = File('${directory.path}/legacy.json');
-    await oldFile.writeAsString(jsonEncode(oldSnapshot));
-    final legacy = DotWarServer(file: oldFile, sendEmailCode: sendCode);
-    await legacy.load();
-    final token = clients[0].token;
-    final legacyProfile = await legacy.dispatch('/profile', {}, token);
-    check(
-      object(legacyProfile['profile'])['emailVerifiedAt'] == null,
-      'existing sessions still work before email verification',
-    );
-    final challenge = await legacy.dispatch('/profile/email/start', {}, token);
-    final proof = {...challenge, 'code': mailbox['player0@example.test']!};
-    await expectApiError(
-      legacy.dispatch('/profile/email/confirm', proof, clients[1].token),
-      400,
-      'a profile code cannot verify a different account',
-    );
-    final verified = await legacy.dispatch('/profile/email/confirm', proof, token);
-    check(
-      object(verified['profile'])['emailVerifiedAt'] != null,
-      'legacy profile can verify its email',
-    );
     await exerciseLan(File('${directory.path}/device.json'));
 
     final timed = await clients[0].call('/rooms/create', {
@@ -741,11 +640,9 @@ Future<void> main() async {
     );
     final reloaded = DotWarServer(file: state);
     await reloaded.load();
-    final reloadedRoom = await reloaded.dispatch(
-      '/rooms/state',
-      {'room': timedId},
-      clients[initial.active].token,
-    );
+    final reloadedRoom = await reloaded.dispatch('/rooms/state', {
+      'room': timedId,
+    }, clients[initial.active].token);
     final reloadedGame = Game.fromJson(object(reloadedRoom['game']));
     check(
       reloadedRoom['version'] == draft['version'] &&
@@ -791,7 +688,7 @@ Future<void> main() async {
   }
 
   stdout.writeln(
-    'OK: email verification, turns, bots, weighted treasure capture, replay, online and LAN games, turn timeout, history, ranking, friends and persistence.',
+    'OK: registration, turns, bots, weighted treasure capture, replay, online and LAN games, turn timeout, history, ranking, friends and persistence.',
   );
 }
 
@@ -880,6 +777,7 @@ Future<void> exerciseLan(File deviceFile) async {
     );
     return data['history'] as List;
   }
+
   final recovered = object((await history('scope-a')).single);
   check(
     recovered['id'] == archiveId &&
