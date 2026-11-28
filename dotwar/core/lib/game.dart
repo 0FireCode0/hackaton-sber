@@ -304,7 +304,8 @@ class Game {
       placed,
       taken: taken,
     );
-    complete(extra: grantBonus);
+    // A capture during the bonus still counts, but cannot start another bonus.
+    complete(extra: grantBonus && !bonusTurn);
   }
 
   int _area2(List<int> wall) {

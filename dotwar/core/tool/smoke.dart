@@ -42,6 +42,26 @@ void exerciseTurnRules() {
     'human can pass a bonus without placing',
   );
 
+  final chain = Game(4, ['Первый', 'Второй']);
+  for (final point in [0, 1, 13, 14]) {
+    chain.colors[point] = 1;
+  }
+  chain.tap(5);
+  chain.pass();
+  check(chain.active == 0 && chain.bonusTurn, 'first capture gives one bonus');
+  final restored = Game.fromJson(chain.toJson());
+  restored.tap(19);
+  restored.pass();
+  check(
+    restored.territories.length == 2 &&
+        restored.scores2[0] == 2 &&
+        restored.moves.length == 2 &&
+        restored.active == 1 &&
+        !restored.bonusTurn,
+    'capture during a saved bonus scores and passes the turn',
+  );
+  check(rankOf(100) == 'Рекрут' && rankOf(201) == 'Рыцарь', 'rank names');
+
   final manual = Game(4, ['Игрок', 'Бот']);
   for (final point in [0, 1, 6, 5]) {
     manual.colors[point] = 1;

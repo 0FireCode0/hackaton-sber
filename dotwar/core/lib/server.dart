@@ -19,7 +19,7 @@ class ApiError implements Exception {
 }
 
 String rankOf(int mmr) => switch (mmr) {
-  <= 200 => 'Рекрутер',
+  <= 200 => 'Рекрут',
   <= 400 => 'Рыцарь',
   <= 600 => 'Легенда',
   <= 800 => 'Властелин',
