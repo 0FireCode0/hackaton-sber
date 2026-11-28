@@ -1,0 +1,33 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: dotwar
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.27.x
+
+      - run: flutter pub get
+
+      - run: flutter build ios --release --no-codesign
+
+      - run: |
+          mkdir -p Payload
+          cp -R build/ios/ipa/Runner.app Payload/Runner.app
+          zip -r dotwar.ipa Payload
+          rm -rf Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dotwar-ipa
+          path: dotwar/dotwar.ipa

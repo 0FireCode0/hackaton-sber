@@ -114,7 +114,7 @@ void exerciseTurnRules() {
 
 Future<void> main() async {
   exerciseTurnRules();
-  final then = Game(4, ['Ход 1', 'Ход 2', 'Ход 3']);
+  final then = Game(4, ['Ход 1', 'Ход 2']);
   then.tap(0);
   then.cancel();
   check(then.colors[0] == 0 && then.active == 0, 'reverted local move');
@@ -122,9 +122,24 @@ Future<void> main() async {
   then.tap(0);
   then.tap(24);
   then.pass();
-  then.tap(23);
-  then.pass();
-  check(then.active == 0, 'turn rotation for three players');
+  check(then.active == 0, 'turn rotation for two players');
+
+  const oldPlayers = ['Ход 1', 'Ход 2', 'Ход 3'];
+  try {
+    Game(4, oldPlayers);
+    throw StateError('three-player game was created');
+  } on GameRule {
+    final saved = Game.fromJson({
+      ...then.toJson(),
+      'players': oldPlayers,
+      'active': 2,
+      'finished': true,
+    });
+    check(
+      saved.players[saved.active] == oldPlayers.last && saved.finished,
+      'old three-player match still loads from history',
+    );
+  }
 
   final directory = await Directory.systemTemp.createTemp('dotwar-smoke-');
   final state = File('${directory.path}/storage.json');

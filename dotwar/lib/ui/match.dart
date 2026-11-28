@@ -7,6 +7,7 @@ import 'package:dotwar_core/server.dart';
 import 'package:flutter/material.dart';
 
 import 'design.dart';
+import 'desktop.dart';
 
 class MatchPage extends StatefulWidget {
   const MatchPage.local(
@@ -327,7 +328,7 @@ class _MatchPageState extends State<MatchPage> {
       );
     }
 
-    Widget controls() => Column(
+    Widget controls({bool desktop = false}) => Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -392,8 +393,8 @@ class _MatchPageState extends State<MatchPage> {
                 ? 'Можно перенести точку на другое свободное пересечение.'
                 : 'Поставьте точку или начните стену со своей точки.',
             textAlign: TextAlign.center,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+            maxLines: desktop ? null : 2,
+            overflow: desktop ? null : TextOverflow.ellipsis,
             style: TextStyle(color: p.muted, fontSize: 13),
           ),
           const SizedBox(height: 7),
@@ -423,33 +424,66 @@ class _MatchPageState extends State<MatchPage> {
         ],
       ),
       body: SafeArea(
-        top: false,
+        top: true,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final desktop = constraints.maxWidth >= 800;
-            if (desktop) {
-              return Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1200),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
-                    child: Row(
-                      children: [
-                        Expanded(child: Center(child: board)),
-                        const SizedBox(width: 22),
-                        SizedBox(
-                          width: 275,
+            if (constraints.maxWidth >= desktopBreakpoint) {
+              return DesktopBody(
+                scroll: constraints.maxHeight < 416,
+                child: SizedBox(
+                  height: max(364, constraints.maxHeight - 52),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: DesktopCard(
+                          padding: const EdgeInsets.all(18),
                           child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              scoresPanel(true),
-                              const Spacer(),
-                              controls(),
+                              Row(
+                                children: [
+                                  const Expanded(
+                                    child: Text(
+                                      'Игровое поле',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 18,
+                                      ),
+                                    ),
+                                  ),
+                                  muted(context, '${game.size} × ${game.size}'),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
+                              Expanded(child: Center(child: board)),
                             ],
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(width: 20),
+                      SizedBox(
+                        width: (constraints.maxWidth * .31)
+                            .clamp(290, 360)
+                            .toDouble(),
+                        child: SingleChildScrollView(
+                          child: desktopStack([
+                            DesktopCard(
+                              label: 'Счёт партии',
+                              icon: Icons.scoreboard_outlined,
+                              child: scoresPanel(true),
+                            ),
+                            const SizedBox(height: 14),
+                            DesktopCard(
+                              label: game.finished ? 'Результат' : 'Действия',
+                              icon: game.finished
+                                  ? Icons.emoji_events_outlined
+                                  : Icons.touch_app_outlined,
+                              child: controls(desktop: true),
+                            ),
+                          ]),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               );
@@ -483,48 +517,64 @@ class GameBoard extends StatelessWidget {
   final Game game;
   final void Function(int index)? onTap;
   @override
-  Widget build(BuildContext context) => AspectRatio(
-    aspectRatio: 1,
-    child: ClipRRect(
-      borderRadius: BorderRadius.circular(20),
-      child: DecoratedBox(
-        decoration: BoxDecoration(color: Palette.of(context).tile),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final edge = constraints.maxWidth;
-            final inset = min(16.0, edge * .055);
-            final step = (edge - 2 * inset) / game.size;
-            return InteractiveViewer(
-              minScale: 1,
-              maxScale: 3,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapUp: onTap == null
-                    ? null
-                    : (details) {
-                        final x = ((details.localPosition.dx - inset) / step)
-                            .round()
-                            .clamp(0, game.size);
-                        final y = ((details.localPosition.dy - inset) / step)
-                            .round()
-                            .clamp(0, game.size);
-                        onTap!(y * game.stride + x);
-                      },
-                child: CustomPaint(
-                  size: Size.square(edge),
-                  painter: _BoardPainter(
-                    game,
-                    Palette.of(context),
-                    inset,
-                    preview,
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final interactive = constraints.maxWidth >= 800;
+      return AspectRatio(
+        aspectRatio: 1,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(20),
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: Palette.of(context).tile),
+            child: LayoutBuilder(
+              builder: (ctx, inner) {
+                final edge = inner.maxWidth;
+                final inset = min(16.0, edge * .055);
+                final step = (edge - 2 * inset) / game.size;
+                Widget board = MouseRegion(
+                  cursor: onTap == null
+                      ? MouseCursor.defer
+                      : SystemMouseCursors.precise,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapUp: onTap == null
+                        ? null
+                        : (details) {
+                            final x =
+                                ((details.localPosition.dx - inset) / step)
+                                    .round()
+                                    .clamp(0, game.size);
+                            final y =
+                                ((details.localPosition.dy - inset) / step)
+                                    .round()
+                                    .clamp(0, game.size);
+                            onTap!(y * game.stride + x);
+                          },
+                    child: CustomPaint(
+                      size: Size.square(edge),
+                      painter: _BoardPainter(
+                        game,
+                        Palette.of(context),
+                        inset,
+                        preview,
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            );
-          },
+                );
+                if (interactive) {
+                  board = InteractiveViewer(
+                    minScale: 1,
+                    maxScale: 3,
+                    child: board,
+                  );
+                }
+                return board;
+              },
+            ),
+          ),
         ),
-      ),
-    ),
+      );
+    },
   );
 }
 
@@ -662,78 +712,99 @@ class ReportPage extends StatelessWidget {
   const ReportPage(this.game, {super.key});
   final Game game;
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Разбор партии')),
-    body: PageBody(
-      fill: false,
-      maxWidth: 620,
-      children: [
-        const SizedBox(height: 9),
-        title(
-          game.winners.length > 1
-              ? 'Ничья'
-              : 'Победил ${game.players[game.winners.single]}',
-          fontSize: 24,
-        ),
-        const SizedBox(height: 8),
-        muted(
-          context,
-          game.players
-              .asMap()
-              .entries
-              .map((p) => '${p.value} · ${formatArea(game.scores2[p.key])} кл²')
-              .join('   '),
-          center: true,
-        ),
-        const SizedBox(height: 18),
-        GameBoard(game),
-        const SizedBox(height: 12),
-        EvaluationBar(game.evaluation),
-        const SizedBox(height: 20),
-        if (game.moves.isEmpty)
-          muted(context, 'Партия завершилась до первого хода.'),
-        for (final (i, move) in game.moves.indexed) ...[
-          Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '${i + 1}. ${game.players[move['player'] as int]} · ${move['action']}',
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
+  Widget build(BuildContext context) {
+    final desktop = isDesktopLayout(context);
+    final summary = [
+      title(
+        game.winners.length > 1
+            ? 'Ничья'
+            : 'Победил ${game.players[game.winners.single]}',
+        fontSize: 24,
+      ),
+      const SizedBox(height: 8),
+      muted(
+        context,
+        game.players
+            .asMap()
+            .entries
+            .map((p) => '${p.value} · ${formatArea(game.scores2[p.key])} кл²')
+            .join('   '),
+        center: true,
+      ),
+      const SizedBox(height: 18),
+      GameBoard(game),
+      const SizedBox(height: 12),
+      EvaluationBar(game.evaluation),
+    ];
+    final moves = [
+      if (game.moves.isEmpty)
+        muted(context, 'Партия завершилась до первого хода.'),
+      for (final (i, move) in game.moves.indexed) ...[
+        Panel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${i + 1}. ${game.players[move['player'] as int]} · ${move['action']}',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
-                    Text(
-                      move['quality'] as String,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Palette.of(context).red,
-                      ),
+                  ),
+                  Text(
+                    move['quality'] as String,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Palette.of(context).red,
                     ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                EvaluationBar(
-                  (move['evaluation'] as List)
-                      .map((v) => (v as num).toDouble())
-                      .toList(),
-                ),
-                if ((move['gained2'] as int) > 0) ...[
-                  const SizedBox(height: 7),
-                  muted(
-                    context,
-                    '+${formatArea(move['gained2'] as int)} кл² · захвачено точек: ${move['taken']}',
-                    size: 13,
                   ),
                 ],
+              ),
+              const SizedBox(height: 8),
+              EvaluationBar(
+                (move['evaluation'] as List)
+                    .map((v) => (v as num).toDouble())
+                    .toList(),
+              ),
+              if ((move['gained2'] as int) > 0) ...[
+                const SizedBox(height: 7),
+                muted(
+                  context,
+                  '+${formatArea(move['gained2'] as int)} кл² · захвачено точек: ${move['taken']}',
+                  size: 13,
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 9),
+      ],
+    ];
+    return Scaffold(
+      appBar: AppBar(title: const Text('Разбор партии')),
+      body: desktop
+          ? DesktopBody(
+              maxWidth: 1180,
+              child: DesktopColumns(
+                primary: DesktopCard(child: desktopStack(summary)),
+                secondary: DesktopCard(
+                  label: 'Ходы партии',
+                  icon: Icons.history_rounded,
+                  child: desktopStack(moves),
+                ),
+              ),
+            )
+          : PageBody(
+              fill: false,
+              maxWidth: 620,
+              children: [
+                const SizedBox(height: 9),
+                ...summary,
+                const SizedBox(height: 20),
+                ...moves,
               ],
             ),
-          ),
-          const SizedBox(height: 9),
-        ],
-      ],
-    ),
-  );
+    );
+  }
 }

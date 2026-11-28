@@ -2,14 +2,22 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-
+import 'package:flutter/foundation.dart';
+import 'package:window_manager/window_manager.dart';
 import 'services/session.dart';
 import 'ui/auth.dart';
 import 'ui/design.dart';
 import 'ui/home.dart';
 
-void main() {
+Future <void> main() async{
   WidgetsFlutterBinding.ensureInitialized();
+  if (!kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS)) {
+    await SystemChrome.setPreferredOrientations([
+      DeviceOrientation.portraitUp,
+    ]);
+  }
   final session = Session();
   runApp(DotWarApp(session));
   unawaited(session.initialize());

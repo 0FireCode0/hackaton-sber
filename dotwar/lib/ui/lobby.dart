@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../services/lan.dart';
 import '../services/session.dart';
 import 'design.dart';
+import 'desktop.dart';
 import 'match.dart';
 
 Future<T?> pushPage<T>(BuildContext context, Widget page) =>
@@ -35,15 +36,14 @@ class LocalSetup extends StatefulWidget {
 }
 
 class _LocalSetupState extends State<LocalSetup> {
-  int _size = 10, _seats = 2, _level = 1;
+  int _size = 10, _level = 1;
   bool _bot = false;
   late final _first = TextEditingController(text: widget.session.label);
-  final _second = TextEditingController(), _third = TextEditingController();
+  final _second = TextEditingController();
   @override
   void dispose() {
     _first.dispose();
     _second.dispose();
-    _third.dispose();
     super.dispose();
   }
 
@@ -53,7 +53,6 @@ class _LocalSetupState extends State<LocalSetup> {
     final game = Game(_size, [
       name(_first, 'Игрок 1'),
       _bot ? 'Бот' : name(_second, 'Игрок 2'),
-      if (!_bot && _seats == 3) name(_third, 'Игрок 3'),
     ]);
     final mode = _bot ? 'Игра с ботом' : 'На одном устройстве';
     pushPage(
@@ -68,78 +67,90 @@ class _LocalSetupState extends State<LocalSetup> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('На одном устройстве')),
-    body: PageBody(
-      desktopAside: const BrandShowcase(),
-      bottom: 20,
-      children: [
-        const SizedBox(height: 18),
-        SegmentedButton<bool>(
-          segments: const [
-            ButtonSegment(value: false, label: Text('Вместе')),
-            ButtonSegment(value: true, label: Text('С ботом')),
-          ],
-          selected: {_bot},
-          onSelectionChanged: (values) => setState(() => _bot = values.single),
-        ),
-        const SizedBox(height: 18),
-        BoardSize(_size, (value) => setState(() => _size = value)),
+  Widget build(BuildContext context) {
+    final rules = [
+      SegmentedButton<bool>(
+        segments: const [
+          ButtonSegment(value: false, label: Text('Вдвоём')),
+          ButtonSegment(value: true, label: Text('С ботом')),
+        ],
+        selected: {_bot},
+        onSelectionChanged: (values) => setState(() => _bot = values.single),
+      ),
+      const SizedBox(height: 18),
+      BoardSize(_size, (value) => setState(() => _size = value)),
+      if (_bot) ...[
         const SizedBox(height: 12),
-        if (_bot) ...[
-          const Text(
-            'Сложность',
-            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
-          ),
-          const SizedBox(height: 12),
-          SegmentedButton<int>(
-            segments: const [
-              ButtonSegment(value: 0, label: Text('Лёгкий')),
-              ButtonSegment(value: 1, label: Text('Средний')),
-              ButtonSegment(value: 2, label: Text('Сложный')),
-            ],
-            selected: {_level},
-            showSelectedIcon: false,
-            onSelectionChanged: (values) =>
-                setState(() => _level = values.single),
-          ),
-        ] else ...[
-          SegmentedButton<int>(
-            segments: const [
-              ButtonSegment(value: 2, label: Text('Два игрока')),
-              ButtonSegment(value: 3, label: Text('Три игрока')),
-            ],
-            selected: {_seats},
-            onSelectionChanged: (values) =>
-                setState(() => _seats = values.single),
-          ),
-        ],
-        const SizedBox(height: 18),
-        Field(_first, 'Игрок 1', Icons.person_outline_rounded, maxLength: 16),
-        if (!_bot) ...[
-          const SizedBox(height: 10),
-          Field(
-            _second,
-            'Имя второго игрока',
-            Icons.person_outline_rounded,
-            maxLength: 16,
-          ),
-        ],
-        if (!_bot && _seats == 3) ...[
-          const SizedBox(height: 10),
-          Field(
-            _third,
-            'Имя третьего игрока',
-            Icons.person_outline_rounded,
-            maxLength: 16,
-          ),
-        ],
-        const Spacer(),
-        const SizedBox(height: 18),
-        ActionButton('Начать игру', _start, icon: Icons.play_arrow_rounded),
+        const Text(
+          'Сложность',
+          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+        ),
+        const SizedBox(height: 12),
+        SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 0, label: Text('Лёгкий')),
+            ButtonSegment(value: 1, label: Text('Средний')),
+            ButtonSegment(value: 2, label: Text('Сложный')),
+          ],
+          selected: {_level},
+          showSelectedIcon: false,
+          onSelectionChanged: (values) =>
+              setState(() => _level = values.single),
+        ),
       ],
-    ),
-  );
+    ];
+    final players = [
+      Field(_first, 'Игрок 1', Icons.person_outline_rounded, maxLength: 16),
+      if (!_bot) ...[
+        const SizedBox(height: 10),
+        Field(
+          _second,
+          'Имя второго игрока',
+          Icons.person_outline_rounded,
+          maxLength: 16,
+        ),
+      ],
+    ];
+    final start = ActionButton(
+      'Начать игру',
+      _start,
+      icon: Icons.play_arrow_rounded,
+    );
+    return Scaffold(
+      appBar: AppBar(title: const Text('На одном устройстве')),
+      body: isDesktopLayout(context)
+          ? DesktopBody(
+              maxWidth: 1060,
+              child: DesktopColumns(
+                primary: DesktopCard(
+                  label: 'Правила партии',
+                  icon: Icons.tune_rounded,
+                  child: desktopStack(rules),
+                ),
+                secondary: DesktopCard(
+                  label: 'Игроки',
+                  icon: Icons.people_outline_rounded,
+                  child: desktopStack([
+                    ...players,
+                    const SizedBox(height: 18),
+                    start,
+                  ]),
+                ),
+              ),
+            )
+          : PageBody(
+              children: [
+                const SizedBox(height: 18),
+                ...rules,
+                const SizedBox(height: 18),
+                ...players,
+                const Spacer(),
+                const SizedBox(height: 18),
+                start,
+              ],
+            ),
+    );
+  }
 }
 
 class BoardSize extends StatelessWidget {
@@ -390,126 +401,161 @@ class _LobbyPageState extends State<LobbyPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: Text(_mode),
-      actions: [
-        IconButton(
-          tooltip: 'Обновить список',
-          onPressed: _busy ? null : _refresh,
-          icon: const Icon(Icons.refresh),
+  Widget build(BuildContext context) {
+    final desktop = isDesktopLayout(context);
+    final offline = !widget.lan && _client == null;
+    final retry = [
+      const SizedBox(height: 35),
+      title('Онлайн-игра недоступна', fontSize: 24),
+      const SizedBox(height: 16),
+      ActionButton('Подключиться', _setupOnline),
+    ];
+    final creation = [
+      BoardSize(_size, (size) => setState(() => _size = size)),
+      if (!widget.lan)
+        Material(
+          type: MaterialType.transparency,
+          child: SwitchListTile(
+            hoverColor: Colors.transparent,
+            title: const Text('Рейтинговая игра'),
+            subtitle: const Text('Победа +25 MMR · поражение −25 MMR'),
+            value: _rated,
+            onChanged: _busy ? null : (value) => setState(() => _rated = value),
+            contentPadding: EdgeInsets.zero,
+          ),
         ),
+      const SizedBox(height: 12),
+      ActionButton('Создать комнату', _busy ? null : _create, icon: Icons.add),
+      if (_host != null) ...[
+        const SizedBox(height: 8),
+        muted(context, 'Адрес: ${_host!.address}:${_host!.port}'),
       ],
-    ),
-    body: PageBody(
-      fill: false,
-      maxWidth: 560,
-      children: [
-        if (!widget.lan && _client == null) ...[
-          const SizedBox(height: 35),
-          title('Онлайн-игра недоступна', fontSize: 24),
-          const SizedBox(height: 16),
-          ActionButton('Подключиться', _setupOnline),
-        ] else ...[
-          const SizedBox(height: 8),
-          const Text(
-            'Создать игру',
-            style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(height: 12),
-          BoardSize(_size, (size) => setState(() => _size = size)),
-          if (!widget.lan)
-            SwitchListTile(
-              title: const Text('Рейтинговая игра'),
-              subtitle: const Text('Победа +25 MMR · поражение −25 MMR'),
-              value: _rated,
-              onChanged: (value) => setState(() => _rated = value),
-              contentPadding: EdgeInsets.zero,
+    ];
+    final rooms = [
+      if (widget.lan && _host == null) ...[
+        for (final entry in _live) ...[
+          Panel(
+            onTap: _busy ? null : () => _connect(entry.key),
+            child: Row(
+              children: [
+                const Icon(Icons.lan_outlined),
+                const SizedBox(width: 12),
+                Expanded(child: Text('${entry.value.$1} · ${entry.key}')),
+                const Icon(Icons.chevron_right),
+              ],
             ),
-          const SizedBox(height: 12),
-          ActionButton(
-            'Создать комнату',
-            _busy ? null : _create,
-            icon: Icons.add,
           ),
-          if (_host != null) ...[
-            const SizedBox(height: 8),
-            muted(context, 'Адрес: ${_host!.address}:${_host!.port}'),
-          ],
-          const SizedBox(height: 27),
-          const Text(
-            'Доступные игры',
-            style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(height: 12),
-          if (widget.lan && _host == null) ...[
-            for (final entry in _live) ...[
-              Panel(
-                onTap: _busy ? null : () => _connect(entry.key),
-                child: Row(
+          const SizedBox(height: 8),
+        ],
+        Field(
+          _address,
+          'IP:порт друга',
+          Icons.lan_outlined,
+          onSubmit: () => _connect(_address.text),
+        ),
+        const SizedBox(height: 9),
+        ActionButton(
+          'Найти комнаты по адресу',
+          _busy ? null : () => _connect(_address.text),
+          secondary: true,
+          height: 47,
+        ),
+        const SizedBox(height: 13),
+      ],
+      if (_error != null) muted(context, _error!),
+      if (_rooms.isEmpty && _client != null && _error == null)
+        muted(context, 'Пока нет доступных комнат.'),
+      for (final room in _rooms) ...[
+        Panel(
+          onTap: _busy ? null : () => _join(room['id'] as String),
+          child: Row(
+            children: [
+              Icon(
+                room['rated'] == true
+                    ? Icons.emoji_events_outlined
+                    : Icons.sports_esports_outlined,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(Icons.lan_outlined),
-                    const SizedBox(width: 12),
-                    Expanded(child: Text('${entry.value.$1} · ${entry.key}')),
-                    const Icon(Icons.chevron_right),
+                    Text(
+                      room['name'] as String,
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    muted(
+                      context,
+                      '${room['size']} × ${room['size']} · ${room['rated'] == true ? 'Рейтинговая' : 'Обычная'} · ${room['id']}',
+                      size: 13,
+                    ),
                   ],
                 ),
               ),
-              const SizedBox(height: 8),
+              const Icon(Icons.chevron_right),
             ],
-            Field(
-              _address,
-              'IP:порт друга',
-              Icons.lan_outlined,
-              onSubmit: () => _connect(_address.text),
-            ),
-            const SizedBox(height: 9),
-            ActionButton(
-              'Найти комнаты по адресу',
-              _busy ? null : () => _connect(_address.text),
-              secondary: true,
-              height: 47,
-            ),
-            const SizedBox(height: 13),
-          ],
-          if (_error != null) muted(context, _error!),
-          if (_rooms.isEmpty && _client != null && _error == null)
-            muted(context, 'Пока нет доступных комнат.'),
-          for (final room in _rooms) ...[
-            Panel(
-              onTap: _busy ? null : () => _join(room['id'] as String),
-              child: Row(
-                children: [
-                  Icon(
-                    room['rated'] == true
-                        ? Icons.emoji_events_outlined
-                        : Icons.sports_esports_outlined,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          room['name'] as String,
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                        muted(
-                          context,
-                          '${room['size']} × ${room['size']} · ${room['rated'] == true ? 'Рейтинговая' : 'Обычная'} · ${room['id']}',
-                          size: 13,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const Icon(Icons.chevron_right),
-                ],
-              ),
-            ),
-            const SizedBox(height: 9),
-          ],
-        ],
+          ),
+        ),
+        const SizedBox(height: 9),
       ],
-    ),
-  );
+    ];
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_mode),
+        actions: [
+          IconButton(
+            tooltip: 'Обновить список',
+            onPressed: _busy ? null : _refresh,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      body: desktop && !offline
+          ? DesktopBody(
+              maxWidth: 1100,
+              child: DesktopColumns(
+                primaryFlex: 2,
+                secondaryFlex: 3,
+                primary: DesktopCard(
+                  label: 'Создать игру',
+                  icon: Icons.add_circle_outline_rounded,
+                  child: desktopStack(creation),
+                ),
+                secondary: DesktopCard(
+                  label: 'Доступные игры',
+                  icon: Icons.meeting_room_outlined,
+                  child: desktopStack(rooms),
+                ),
+              ),
+            )
+          : PageBody(
+              fill: false,
+              maxWidth: 560,
+              children: offline
+                  ? retry
+                  : [
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Создать игру',
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      ...creation,
+                      const SizedBox(height: 27),
+                      const Text(
+                        'Доступные игры',
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      ...rooms,
+                    ],
+            ),
+    );
+  }
 }

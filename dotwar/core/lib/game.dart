@@ -28,16 +28,24 @@ class Territory {
 }
 
 class Game {
-  Game(this.size, List<String> players, {this.active = 0})
+  factory Game(int size, List<String> players, {int active = 0}) {
+    if (players.length != 2) {
+      throw const GameRule('Новая партия рассчитана на двух игроков');
+    }
+    return Game._(size, players, active: active);
+  }
+
+  Game._(this.size, List<String> players, {required this.active})
     : players = List.unmodifiable(players),
       colors = List.filled((size + 1) * (size + 1), 0) {
     if (size < 4 || size > 20 || players.length < 2 || players.length > 3) {
-      throw const GameRule('Выберите поле 4–20 и двух или трёх игроков');
+      throw const GameRule('Недопустимый размер поля или число игроков');
     }
   }
 
   factory Game.fromJson(Map<String, dynamic> json) {
-    final game = Game(
+    // Old match records may still contain a third player.
+    final game = Game._(
       json['size'] as int,
       List<String>.from(json['players'] as List),
       active: json['active'] as int,
