@@ -18,14 +18,24 @@ Future<void> recordMatch(
   Session session,
   Game game,
   String id,
-  String mode,
-) async {
+  String mode, {
+  String? time,
+}) async {
   await session.recordLocalGame({
     'id': id,
     'mode': mode,
+    if (time != null) 'time': time,
     'game': game.toJson(),
   });
 }
+
+Widget _treasureSwitch(bool value, ValueChanged<bool>? onChanged) =>
+    SwitchListTile(
+      title: const Text('Сокровища'),
+      value: value,
+      onChanged: onChanged,
+      contentPadding: EdgeInsets.zero,
+    );
 
 class LocalSetup extends StatefulWidget {
   const LocalSetup(this.session, {super.key});
@@ -36,7 +46,7 @@ class LocalSetup extends StatefulWidget {
 
 class _LocalSetupState extends State<LocalSetup> {
   int _size = 10, _seats = 2, _level = 1;
-  bool _bot = false;
+  bool _bot = false, _treasures = false;
   late final _first = TextEditingController(text: widget.session.label);
   final _second = TextEditingController(), _third = TextEditingController();
   @override
@@ -50,11 +60,14 @@ class _LocalSetupState extends State<LocalSetup> {
   void _start() {
     String name(TextEditingController field, String fallback) =>
         field.text.trim().isEmpty ? fallback : field.text.trim();
-    final game = Game(_size, [
+    final players = [
       name(_first, 'Игрок 1'),
       _bot ? 'Бот' : name(_second, 'Игрок 2'),
       if (!_bot && _seats == 3) name(_third, 'Игрок 3'),
-    ]);
+    ];
+    final game = _treasures
+        ? Game.withTreasures(_size, players)
+        : Game(_size, players);
     final mode = _bot ? 'Игра с ботом' : 'На одном устройстве';
     pushPage(
       context,
@@ -62,7 +75,8 @@ class _LocalSetupState extends State<LocalSetup> {
         game,
         mode: mode,
         bot: _bot ? _level : null,
-        record: (game, id) => recordMatch(widget.session, game, id, mode),
+        record: (game, id, time) =>
+            recordMatch(widget.session, game, id, mode, time: time),
       ),
     );
   }
@@ -85,6 +99,7 @@ class _LocalSetupState extends State<LocalSetup> {
         ),
         const SizedBox(height: 18),
         BoardSize(_size, (value) => setState(() => _size = value)),
+        _treasureSwitch(_treasures, (value) => setState(() => _treasures = value)),
         const SizedBox(height: 12),
         if (_bot) ...[
           const Text(
@@ -194,7 +209,7 @@ class _LobbyPageState extends State<LobbyPage> {
   LanDiscovery? _discovery;
   DotWarClient? _client;
   Timer? _timer;
-  bool _busy = false, _fetch = false, _rated = false;
+  bool _busy = false, _fetch = false, _rated = false, _treasures = false;
   int _size = 10;
   String? _error;
   List<Json> _rooms = [];
@@ -261,6 +276,9 @@ class _LobbyPageState extends State<LobbyPage> {
   Future<void> _open(Json room) async {
     if (!mounted) return;
     final rated = room['rated'] == true;
+    final authority =
+        _client?.endpoint?.authority ??
+        (_host == null ? null : '${_host!.address}:${_host!.port}');
     await pushPage(
       context,
       MatchPage.network(
@@ -268,15 +286,14 @@ class _LobbyPageState extends State<LobbyPage> {
         _client,
         mode: rated ? 'Рейтинговая игра' : _mode,
         record: widget.lan
-            ? (game, id) => recordMatch(widget.session, game, id, _mode)
-            : (game, id) async {
-                await widget.session.recordLocalGame({
-                  'id': id,
-                  'mode': rated ? 'Рейтинговая' : 'Через интернет',
-                  'game': game.toJson(),
-                });
-                await widget.session.refreshProfile();
-              },
+            ? (game, id, time) => recordMatch(
+                widget.session,
+                game,
+                id.length <= 8 && authority != null ? '$id@$authority' : id,
+                _mode,
+                time: time,
+              )
+            : (_, _, _) => widget.session.refreshProfile(),
       ),
     );
     if (mounted) await _refresh();
@@ -303,6 +320,7 @@ class _LobbyPageState extends State<LobbyPage> {
       final room = await _client!.call('/rooms/create', {
         'size': _size,
         'rated': _rated,
+        if (_treasures) 'treasures': true,
       });
       if (mounted) setState(() => _busy = false);
       if (mounted && _host != null) {
@@ -418,6 +436,10 @@ class _LobbyPageState extends State<LobbyPage> {
           ),
           const SizedBox(height: 12),
           BoardSize(_size, (size) => setState(() => _size = size)),
+          _treasureSwitch(
+            _treasures,
+            _busy ? null : (value) => setState(() => _treasures = value),
+          ),
           if (!widget.lan)
             SwitchListTile(
               title: const Text('Рейтинговая игра'),
@@ -496,7 +518,12 @@ class _LobbyPageState extends State<LobbyPage> {
                         ),
                         muted(
                           context,
-                          '${room['size']} × ${room['size']} · ${room['rated'] == true ? 'Рейтинговая' : 'Обычная'} · ${room['id']}',
+                          [
+                            '${room['size']} × ${room['size']}',
+                            room['rated'] == true ? 'Рейтинговая' : 'Обычная',
+                            if (room['treasures'] == true) 'Сокровища',
+                            room['id'],
+                          ].join(' · '),
                           size: 13,
                         ),
                       ],

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -7,6 +8,68 @@ import 'package:dotwar_core/server.dart';
 
 void check(bool accepted, String step) {
   if (!accepted) throw StateError(step);
+}
+
+Future<void> expectApiError(Future<Json> action, int status, String step) async {
+  try {
+    await action;
+  } on ApiError catch (error) {
+    check(error.status == status, '$step: ${error.status} $error');
+    return;
+  }
+  throw StateError(step);
+}
+
+String incorrectCode(String correct) =>
+    correct == '000000' ? '000001' : '000000';
+
+Future<void> exerciseEmailCodes() async {
+  var now = DateTime.utc(2026);
+  late String delivered;
+  final server = DotWarServer(
+    sendEmailCode: (_, code) async {
+      delivered = code;
+    },
+    emailClock: () => now,
+  );
+  const identity = {'login': 'mailtest', 'email': 'mailtest@example.test'};
+  Future<Json> start([Json previous = const {}]) =>
+      server.dispatch('/register/start', {...identity, ...previous}, null);
+  Future<Json> confirm(Json challenge, String code) => server.dispatch(
+    '/register/confirm',
+    {...identity, ...challenge, 'code': code, 'password': 'test-password'},
+    null,
+  );
+
+  await expectApiError(
+    DotWarServer().dispatch('/register/start', identity, null),
+    503,
+    'not configured: registration must not bypass verification',
+  );
+  final first = await start();
+  final firstCode = delivered;
+  await expectApiError(start(), 429, 'cannot resend immediately');
+  now = now.add(const Duration(minutes: 1));
+  final second = await start(first);
+  await expectApiError(confirm(first, firstCode), 400, 'resend invalidates code');
+  await expectApiError(
+    confirm(second, firstCode),
+    400,
+    'the replacement challenge does not accept the old code',
+  );
+  for (var i = 0; i < 4; i++) {
+    await expectApiError(
+      confirm(second, incorrectCode(delivered)),
+      400,
+      'wrong verification code',
+    );
+  }
+  await expectApiError(confirm(second, delivered), 400, 'attempts exhausted');
+  now = now.add(const Duration(minutes: 1));
+  final third = await start();
+  now = now.add(const Duration(minutes: 10));
+  await expectApiError(confirm(third, delivered), 400, 'verification expired');
+  await expectApiError(start(), 429, 'hourly email send quota');
 }
 
 void exerciseTurnRules() {
@@ -112,8 +175,111 @@ void exerciseTurnRules() {
   }
 }
 
+void exerciseTreasureReplay() {
+  final generated = Game.withTreasures(10, ['Первый', 'Второй'], random: Random(7));
+  check(
+    generated.treasures.length == 10 &&
+        generated.treasures.toSet().length == 10 &&
+        generated.treasures.every((cell) => cell >= 0 && cell < 100),
+    'random treasure layout uses distinct cells, never vertices',
+  );
+  final game = Game(4, ['Первый', 'Второй'], treasures: [0, 1]);
+  void place(int point) {
+    game.tap(point);
+    game.pass(automatic: false);
+  }
+
+  place(0);
+  place(24);
+  place(1);
+  place(23);
+  game.tap(5);
+  game.capture([0, 1, 5]);
+  check(game.scores2[0] == 4, 'half of a treasure cell is worth two');
+  game.pass();
+  place(22);
+  game.tap(6);
+  game.capture([0, 1, 6, 5]);
+  check(
+    game.territories.length == 1 &&
+        game.scores2[0] == 10 &&
+        game.moves.last['gained2'] == 6,
+    'full treasure replaces the half, and adjacent treasure stays unclaimed',
+  );
+  game.pass();
+  game.proposeEnd(0);
+  game.answerEnd(1, true);
+
+  final saved = object(jsonDecode(jsonEncode(game.toJson())));
+  final finalGame = Game.fromJson(saved);
+  final replay = GameReplay(finalGame);
+  check(
+    replay.exact &&
+        replay.position.treasures.join(',') == '0,1' &&
+        replay.position.colors.every((color) => color == 0),
+    'replay starts on the same treasure layout without game pieces',
+  );
+  for (var i = 0; i < 5; i++) {
+    replay.next();
+  }
+  check(
+    replay.position.scores2.join(',') == '4,0' &&
+        replay.position.territories.single.wall.join(',') == '0,1,5' &&
+        replay.position.colors[6] == 0,
+    'replay restores a half-cell capture no longer on the final board',
+  );
+  replay.next();
+  check(
+    replay.position.active == 1 && replay.position.scores2[0] == 4,
+    'replay shows a passed bonus turn without placing a dot',
+  );
+  replay.next();
+  replay.next();
+  check(
+    replay.position.territories.single.wall.join(',') == '0,1,6,5' &&
+        replay.position.scores2[0] == 10,
+    'replay replaces captured territory and keeps the weighted score',
+  );
+  replay.next();
+  replay.next();
+  check(
+    replay.step == game.moves.length &&
+        replay.position.finished &&
+        replay.position.winners.single == 0,
+    'replay stops at the archived result',
+  );
+  replay.reset();
+  check(
+    replay.step == 0 && replay.position.territories.isEmpty,
+    'restart clears the replay position',
+  );
+
+  for (final move in saved['moves'] as List) {
+    (move as Map).remove('wall');
+  }
+  final legacy = GameReplay(Game.fromJson(saved));
+  for (var i = 0; i < 5; i++) {
+    legacy.next();
+  }
+  check(
+    !legacy.exact &&
+        legacy.position.colors[5] == 1 &&
+        legacy.position.territories.isEmpty,
+    'legacy replay shows recorded points without inventing missing walls',
+  );
+  while (legacy.step < game.moves.length) {
+    legacy.next();
+  }
+  check(
+    legacy.position.scores2[0] == 10,
+    'legacy replay ends on the actual archived board',
+  );
+}
+
 Future<void> main() async {
   exerciseTurnRules();
+  exerciseTreasureReplay();
+  await exerciseEmailCodes();
   final then = Game(4, ['Ход 1', 'Ход 2', 'Ход 3']);
   then.tap(0);
   then.cancel();
@@ -128,7 +294,12 @@ Future<void> main() async {
 
   final directory = await Directory.systemTemp.createTemp('dotwar-smoke-');
   final state = File('${directory.path}/storage.json');
-  final server = DotWarServer(file: state);
+  final mailbox = <String, String>{};
+  Future<void> sendCode(String email, String code) async {
+    mailbox[email] = code;
+  }
+
+  final server = DotWarServer(file: state, sendEmailCode: sendCode);
   await server.listen(InternetAddress.loopbackIPv4, 0);
   final uri = Uri.parse('http://127.0.0.1:${server.port}');
   final clients = [DotWarClient.network(uri), DotWarClient.network(uri)];
@@ -139,11 +310,41 @@ Future<void> main() async {
       'HTTP health endpoint',
     );
     for (final (i, client) in clients.indexed) {
-      final auth = await client.call('/register', {
-        'login': 'player$i',
-        'email': 'player$i@example.test',
+      final email = 'player$i@example.test';
+      final identity = {'login': 'player$i', 'email': email};
+      final challenge = await client.call('/register/start', identity);
+      final code = mailbox[email]!;
+      final registration = {
+        ...identity,
+        ...challenge,
         'password': 'temporary-password-$i',
+      };
+      await expectApiError(
+        client.call('/register/confirm', {
+          ...registration,
+          'code': incorrectCode(code),
+        }),
+        400,
+        'incorrect code must not register',
+      );
+      final auth = await client.call('/register/confirm', {
+        ...registration,
+        'code': code,
       });
+      check(
+        object(auth['profile'])['emailVerifiedAt'] != null &&
+            auth['recovery'] is String,
+        'registration confirms the email and returns the recovery code',
+      );
+      await expectApiError(
+        client.call('/register/confirm', {
+          ...registration,
+          'login': 'replay$i',
+          'code': code,
+        }),
+        409,
+        'successful confirmation cannot register a second account',
+      );
       client.token = auth['token'] as String;
       ids.add(object(auth['profile'])['id'] as String);
       await client.call('/profile/save', {
@@ -236,6 +437,59 @@ Future<void> main() async {
       object(persisted['profile'])['mmr'] == 125,
       'ratings and sessions persist across restarts',
     );
+    check(
+      object(persisted['profile'])['emailVerifiedAt'] != null,
+      'verified email persists across restarts',
+    );
+    final archived = [
+      for (final client in clients)
+        object(
+          ((await restarted.dispatch('/history', {}, client.token))['history']
+                  as List)
+              .single,
+        ),
+    ];
+    check(
+      archived.every((entry) {
+        final game = Game.fromJson(object(entry['game']));
+        final replay = GameReplay(game);
+        return entry['id'] == id &&
+            DateTime.tryParse(entry['time'] as String) != null &&
+            game.players.join(',') == 'Игрок 1,Игрок 2' &&
+            game.winners.single == first &&
+            replay.exact;
+      }),
+      'both participants can open the archived result after server restart',
+    );
+
+    final oldSnapshot = object(jsonDecode(await state.readAsString()));
+    final oldAccounts = object(oldSnapshot['accounts']);
+    for (final account in oldAccounts.values) {
+      (account as Map).remove('emailVerifiedAt');
+    }
+    final oldFile = File('${directory.path}/legacy.json');
+    await oldFile.writeAsString(jsonEncode(oldSnapshot));
+    final legacy = DotWarServer(file: oldFile, sendEmailCode: sendCode);
+    await legacy.load();
+    final token = clients[0].token;
+    final legacyProfile = await legacy.dispatch('/profile', {}, token);
+    check(
+      object(legacyProfile['profile'])['emailVerifiedAt'] == null,
+      'existing sessions still work before email verification',
+    );
+    final challenge = await legacy.dispatch('/profile/email/start', {}, token);
+    final proof = {...challenge, 'code': mailbox['player0@example.test']!};
+    await expectApiError(
+      legacy.dispatch('/profile/email/confirm', proof, clients[1].token),
+      400,
+      'a profile code cannot verify a different account',
+    );
+    final verified = await legacy.dispatch('/profile/email/confirm', proof, token);
+    check(
+      object(verified['profile'])['emailVerifiedAt'] != null,
+      'legacy profile can verify its email',
+    );
+    await exerciseLan(File('${directory.path}/device.json'));
   } finally {
     for (final client in clients) {
       client.close();
@@ -244,21 +498,105 @@ Future<void> main() async {
     await directory.delete(recursive: true);
   }
 
+  stdout.writeln(
+    'OK: email verification, turns, weighted treasure capture, replay, two-player online and LAN games, history, MMR, friends and persistence.',
+  );
+}
+
+Future<void> exerciseLan(File deviceFile) async {
   final lan = DotWarServer(lanOnly: true);
   final host = DotWarClient.local(lan), guest = DotWarClient.local(lan);
   host.token =
       (await host.call('/lan/session', {'name': 'Хост'}))['token'] as String;
   guest.token =
       (await guest.call('/lan/session', {'name': 'Гость'}))['token'] as String;
-  final room = await host.call('/rooms/create', {'size': 4, 'rated': true});
+  final room = await host.call('/rooms/create', {
+    'size': 4,
+    'rated': true,
+    'treasures': true,
+  });
   final started = await guest.call('/rooms/join', {'room': room['id']});
   check(
     started['rated'] == false && started['game'] != null,
     'LAN game uses guest identities and no rating',
   );
+  final shared = await host.call('/rooms/state', {'room': room['id']});
+  final treasureLayout = Game.fromJson(object(started['game'])).treasures;
+  check(
+    treasureLayout.isNotEmpty &&
+        treasureLayout.join(',') ==
+            Game.fromJson(object(shared['game'])).treasures.join(','),
+    'LAN host and guest use the same treasure layout',
+  );
+  final offered = await host.call('/rooms/move', {
+    'room': room['id'],
+    'version': shared['version'],
+    'action': 'end',
+  });
+  final finished = await guest.call('/rooms/move', {
+    'room': room['id'],
+    'version': offered['version'],
+    'action': 'accept',
+  });
+  final observed = await host.call('/rooms/state', {'room': room['id']});
+  final archiveId = finished['archiveId'] as String;
+  final finishedAt = finished['finishedAt'] as String;
+  check(
+    observed['archiveId'] == archiveId &&
+        observed['finishedAt'] == finishedAt &&
+        DateTime.tryParse(finishedAt) != null,
+    'both LAN devices receive the same archival identity and end time',
+  );
+  for (final snapshot in [observed, finished]) {
+    final archived = Game.fromJson(object(snapshot['game']));
+    check(
+      archived.finished &&
+          archived.winners.length == 2 &&
+          archived.players.join(',') == 'Хост,Гость' &&
+          archived.treasures.join(',') == treasureLayout.join(','),
+      'both LAN participants receive the final board to archive on device',
+    );
+  }
+  final device = DotWarServer(file: deviceFile);
+  final local = await device.startDeviceSession('Хост', null);
+  final token = local['token'] as String;
+  final record = {
+    'id': archiveId,
+    'time': finishedAt,
+    'mode': 'Локальная сеть',
+    'game': observed['game'],
+  };
+  for (var i = 0; i < 2; i++) {
+    await device.dispatch(
+      '/history/local',
+      record,
+      token,
+      localHistoryOwner: 'scope-a',
+    );
+  }
   host.close();
   guest.close();
-  stdout.writeln(
-    'OK: local turns, native wall capture, online game, end consent, MMR, friends, invitations, history, persistence and LAN guest play.',
+  await lan.close();
+  final restarted = DotWarServer(file: deviceFile);
+  await restarted.load();
+  Future<List> history(String? owner) async {
+    final data = await restarted.dispatch(
+      '/history',
+      {},
+      token,
+      localHistoryOwner: owner,
+    );
+    return data['history'] as List;
+  }
+  final recovered = object((await history('scope-a')).single);
+  check(
+    recovered['id'] == archiveId &&
+        recovered['time'] == finishedAt &&
+        jsonEncode(recovered['game']) == jsonEncode(observed['game']),
+    'LAN history survives a device restart without the host or duplicate rows',
+  );
+  check(
+    (await history('scope-b')).isEmpty && (await history(null)).isEmpty,
+    'an archived LAN game is not visible in another account',
   );
 }

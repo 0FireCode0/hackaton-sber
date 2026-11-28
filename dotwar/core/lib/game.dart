@@ -28,11 +28,33 @@ class Territory {
 }
 
 class Game {
-  Game(this.size, List<String> players, {this.active = 0})
-    : players = List.unmodifiable(players),
+  Game(
+    this.size,
+    List<String> players, {
+    this.active = 0,
+    Iterable<int> treasures = const [],
+  }) : players = List.unmodifiable(players),
       colors = List.filled((size + 1) * (size + 1), 0) {
     if (size < 4 || size > 20 || players.length < 2 || players.length > 3) {
       throw const GameRule('Выберите поле 4–20 и двух или трёх игроков');
+    }
+    this.treasures = List.unmodifiable(treasures);
+  }
+
+  Game.withTreasures(
+    int size,
+    List<String> players, {
+    int active = 0,
+    Random? random,
+  }) : this(size, players, active: active, treasures: _randomCells(size, random));
+
+  static Iterable<int> _randomCells(int size, Random? random) sync* {
+    final rng = random ?? Random();
+    final selected = <int>{};
+    final count = max(1, size * size ~/ 10);
+    while (selected.length < count) {
+      final cell = rng.nextInt(size * size);
+      if (selected.add(cell)) yield cell;
     }
   }
 
@@ -41,6 +63,7 @@ class Game {
       json['size'] as int,
       List<String>.from(json['players'] as List),
       active: json['active'] as int,
+      treasures: (json['treasures'] as List?)?.cast<int>() ?? const [],
     );
     game.colors.setAll(0, List<int>.from(json['colors'] as List));
     game.territories.addAll(
@@ -62,6 +85,8 @@ class Game {
 
   final int size;
   final List<String> players;
+  // Row-major cell IDs, not vertex IDs.
+  late final List<int> treasures;
   final List<int> colors;
   final territories = <Territory>[];
   final moves = <Map<String, dynamic>>[];
@@ -94,6 +119,7 @@ class Game {
   Map<String, dynamic> toJson() => {
     'size': size,
     'players': players,
+    if (treasures.isNotEmpty) 'treasures': treasures,
     'colors': colors,
     'territories': territories.map((t) => t.toJson()).toList(),
     'moves': moves,
@@ -261,6 +287,7 @@ class Game {
     }
     if (p == null) {
       if (bonusTurn) {
+        record('Пропуск', 'Дополнительный ход пропущен', 0, null);
         complete(extra: false);
         return;
       }
@@ -282,30 +309,42 @@ class Game {
     checkTurn();
     final bounding = _validate(wall);
     if (bounding.error case final String error) throw GameRule(error);
-    final before = scores2[active];
-    var taken = 0;
-    for (var id = 0; id < colors.length; id++) {
-      if (colors[id] != 0 &&
-          colors[id] != turnColor &&
-          strictlyInside(x(id) * 4, y(id) * 4, wall)) {
-        colors[id] = turnColor;
-        taken++;
-      }
+    final territory = Territory(active, wall, _area2(wall));
+    var gained = territory.area2;
+    for (final index in bounding.captured) {
+      final previous = territories[index];
+      if (previous.player == active) gained -= previous.area2;
     }
-    for (final index in bounding.captured.reversed) {
-      territories.removeAt(index);
-    }
-    territories.add(Territory(active, wall, _area2(wall)));
-    final gained = scores2[active] - before;
+    final taken = _applyCapture(territory, bounding.captured);
     record(
       'Захват',
       gained >= 6 || taken >= 2 ? 'Замечательный ход' : 'Хороший ход',
       gained,
       placed,
       taken: taken,
+      capture: (territory: territory, removed: bounding.captured),
     );
     // A capture during the bonus still counts, but cannot start another bonus.
     complete(extra: grantBonus && !bonusTurn);
+  }
+
+  int _applyCapture(Territory territory, List<int> removed) {
+    final color = territory.player + 1;
+    final wall = territory.wall;
+    var taken = 0;
+    for (var id = 0; id < colors.length; id++) {
+      if (colors[id] != 0 &&
+          colors[id] != color &&
+          strictlyInside(x(id) * 4, y(id) * 4, wall)) {
+        colors[id] = color;
+        taken++;
+      }
+    }
+    for (final index in removed.reversed) {
+      territories.removeAt(index);
+    }
+    territories.add(territory);
+    return taken;
   }
 
   int _area2(List<int> wall) {
@@ -314,7 +353,16 @@ class Game {
       final a = wall[i], b = wall[(i + 1) % wall.length];
       area2 += x(a) * y(b) - x(b) * y(a);
     }
-    return area2.abs();
+    area2 = area2.abs();
+    for (final cell in treasures) {
+      final left = 4 * (cell % size), midY = 4 * (cell ~/ size) + 2;
+      // These samples straddle either diagonal. A legal wall covers zero,
+      // one or both: add 0, 1.5 or 4 to the geometric area respectively.
+      final a = strictlyInside(left + 1, midY, wall);
+      final b = strictlyInside(left + 3, midY, wall);
+      if (a || b) area2 += a && b ? 8 : 3;
+    }
+    return area2;
   }
 
   List<double> get evaluation {
@@ -337,6 +385,7 @@ class Game {
     int gained2,
     int? vertex, {
     int taken = 0,
+    ({Territory territory, List<int> removed})? capture,
   }) {
     moves.add({
       'player': active,
@@ -345,6 +394,11 @@ class Game {
       'gained2': gained2,
       'vertex': vertex,
       'taken': taken,
+      if (capture != null) ...{
+        'wall': capture.territory.wall,
+        'area2': capture.territory.area2,
+        'removed': capture.removed,
+      },
       'evaluation': evaluation,
       'scores2': scores2,
     });
@@ -529,6 +583,53 @@ class Game {
       }
     }
     pass(automatic: false, grantBonus: false);
+  }
+}
+
+class GameReplay {
+  GameReplay(this._source)
+    : exact = !_source.moves.any(
+        (move) => move['action'] == 'Захват' && move['wall'] == null,
+      ) {
+    reset();
+  }
+
+  final Game _source;
+  final bool exact;
+  late Game _position;
+  int _step = 0;
+
+  int get step => _step;
+  Game get position => _step == _source.moves.length ? _source : _position;
+
+  void reset() {
+    _step = 0;
+    _position = Game(
+      _source.size,
+      _source.players,
+      active: _source.moves.isEmpty
+          ? _source.active
+          : _source.moves.first['player'] as int,
+      treasures: _source.treasures,
+    );
+  }
+
+  void next() {
+    if (_step >= _source.moves.length) return;
+    final move = _source.moves[_step++];
+    if (_step == _source.moves.length) return;
+    final player = move['player'] as int;
+    if (move['vertex'] case final int vertex) {
+      _position.colors[vertex] = player + 1;
+    }
+    if (move['wall'] case final List wall when exact) {
+      _position._applyCapture(
+        Territory(player, wall.cast<int>(), move['area2'] as int),
+        (move['removed'] as List).cast<int>(),
+      );
+    }
+    _position.moves.add(move);
+    _position.active = _source.moves[_step]['player'] as int;
   }
 }
 

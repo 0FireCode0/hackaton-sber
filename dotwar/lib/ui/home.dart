@@ -494,26 +494,46 @@ class HistoryPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('История игр')),
-    body: _LoadList(() => session.client.call('/history'), (
-      context,
-      data,
-      reload,
-    ) {
+    body: _LoadList(session.loadHistory, (context, data, reload) {
       final history = (data['history'] as List).map(object).toList();
       return [
         const SizedBox(height: 10),
+        if (data['notice'] case final String notice)
+          Row(
+            children: [
+              Expanded(child: muted(context, notice)),
+              IconButton(
+                tooltip: 'Обновить',
+                onPressed: reload,
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
         if (history.isEmpty)
           muted(context, 'Здесь появятся завершённые партии.'),
         for (final record in history) ...[
           Builder(
             builder: (_) {
               final game = Game.fromJson(object(record['game']));
+              final winners = game.winners;
+              final outcome = winners.length == 1
+                  ? 'Победил ${game.players[winners.single]}'
+                  : 'Ничья';
+              final areas = game.scores2.map(formatArea).join(' / ');
+              final rated = record['rated'] == true;
+              final status = rated ? 'Рейтинговая' : 'Обычная';
+              final mode = record['mode'];
+              final details = [
+                status,
+                if (mode != status) mode,
+                game.treasures.isEmpty ? 'Классика' : 'Сокровища',
+              ].join(' · ');
               return Panel(
                 onTap: () => pushPage(context, ReportPage(game)),
                 child: Row(
                   children: [
                     Icon(
-                      record['rated'] == true
+                      rated
                           ? Icons.emoji_events_outlined
                           : Icons.sports_esports_outlined,
                     ),
@@ -526,11 +546,8 @@ class HistoryPage extends StatelessWidget {
                             game.players.join(' · '),
                             style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
-                          muted(
-                            context,
-                            '${record['rated'] == true ? 'Рейтинговая' : 'Обычная'} · ${record['mode']}',
-                            size: 13,
-                          ),
+                          muted(context, '$outcome · $areas кл²', size: 13),
+                          muted(context, details, size: 13),
                           muted(
                             context,
                             dateLabel(record['time'] as String),
@@ -581,34 +598,51 @@ class FriendsPage extends StatelessWidget {
   }) async {
     try {
       var size = 10;
+      var treasures = false;
       if (friend != null) {
-        final selected = await showDialog<int>(
+        final confirmed = await showDialog<bool>(
           context: context,
           builder: (ctx) => StatefulBuilder(
             builder: (context, set) => AlertDialog(
               title: const Text('Дружеская игра'),
-              content: BoardSize(size, (value) => set(() => size = value)),
+              scrollable: true,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  BoardSize(size, (value) => set(() => size = value)),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Сокровища'),
+                    value: treasures,
+                    onChanged: (value) => set(() => treasures = value),
+                  ),
+                ],
+              ),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(ctx),
                   child: const Text('Отмена'),
                 ),
                 FilledButton(
-                  onPressed: () => Navigator.pop(ctx, size),
+                  onPressed: () => Navigator.pop(ctx, true),
                   child: const Text('Пригласить'),
                 ),
               ],
             ),
           ),
         );
-        if (selected == null || !context.mounted) return;
-        size = selected;
+        if (confirmed != true || !context.mounted) return;
       }
       final response = await session.client.call(
         id != null ? '/rooms/join' : '/rooms/create',
         id != null
             ? {'room': id}
-            : {'size': size, 'friend': friend, 'rated': false},
+            : {
+                'size': size,
+                'friend': friend,
+                'rated': false,
+                if (treasures) 'treasures': true,
+              },
       );
       if (context.mounted) {
         await pushPage(
@@ -666,7 +700,13 @@ class FriendsPage extends StatelessWidget {
             Panel(
               child: Row(
                 children: [
-                  Expanded(child: Text('${invite['name']} приглашает в игру')),
+                  Expanded(
+                    child: Text(
+                      invite['treasures'] == true
+                          ? '${invite['name']} приглашает в игру с сокровищами'
+                          : '${invite['name']} приглашает в игру',
+                    ),
+                  ),
                   IconButton(
                     tooltip: 'Принять',
                     onPressed: () =>

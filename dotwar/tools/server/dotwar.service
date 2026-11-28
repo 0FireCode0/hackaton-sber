@@ -10,6 +10,7 @@ WorkingDirectory=/var/lib/dotwar
 Environment=DOTWAR_BIND=127.0.0.1
 Environment=DOTWAR_PORT=8844
 Environment=DOTWAR_STATE=/var/lib/dotwar/state.json
+EnvironmentFile=-/etc/dotwar/mail.env
 ExecStart=/opt/dotwar/bin/server
 Restart=on-failure
 RestartSec=3
