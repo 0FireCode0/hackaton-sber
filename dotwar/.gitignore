@@ -14,3 +14,4 @@
 *.iml
 *.swp
 .gradle/
+.kotlin/

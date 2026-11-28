@@ -21,10 +21,11 @@ flutter pub get
 flutter run -d macos
 ```
 
-Адрес HTTPS-сервера задаётся через `--dart-define=DOTWAR_ENDPOINT=https://parlingmap.ru/dotwar/api` или в настройках приложения. Команда `bash tools/release/build-local.sh` собирает macOS `.dmg`, Android `.apk` и неподписанную сборку iOS, если установлены Xcode, Android SDK и необходимые средства сборки. Можно передать `macos`, `android` или `ios`, чтобы собрать одну платформу. Результаты появляются в `release/`.
+Адрес HTTPS-сервера задаётся через `--dart-define=DOTWAR_ENDPOINT=https://parlingmap.ru/dotwar/api` или в настройках приложения. Команда `bash tools/release/build-local.sh` собирает macOS `.dmg`, Android `.apk` и неподписанную сборку iOS `.ipa`, если установлены Xcode, Android SDK и необходимые средства сборки. Можно передать `macos`, `android` или `ios`, чтобы собрать одну платформу. Результаты появляются в `release/`.
 
 - Android APK для установки вне магазина собирается с локальной отладочной подписью. Для Play Store включите свою release-подпись.
 - Для установки на физический iPhone настройте Apple Development Team и сертификат в Xcode. Для распространения используйте подписанную сборку `flutter build ipa` и свой Apple Developer Account.
+- `.github/workflows/dotwar-ios.yml` собирает неподписанный IPA, если на Mac нет нужной платформы Xcode.
 - `.github/workflows/dotwar-windows.yml` собирает установщик Windows x64 через Inno Setup. Результат публикуется артефактом GitHub Actions.
 - Для macOS установщик содержит приложение и ярлык `Applications`. Для распространения за пределами этого Mac можно подписать его Developer ID и нотарифицировать.
 

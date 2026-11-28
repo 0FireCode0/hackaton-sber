@@ -24,7 +24,11 @@ build_android() {
 
 build_ios_unsigned() {
     flutter build ios --release --no-codesign --no-pub "--dart-define=DOTWAR_ENDPOINT=$endpoint" || return
-    ditto -c -k --sequesterRsrc --keepParent 'build/ios/iphoneos/Runner.app' "$release_dir/DotWar-iOS-unsigned.zip"
+    local stage
+    stage="$(mktemp -d "$PWD/build/release-staging/ios.XXXXXXXX")" || return
+    mkdir -p "$stage/Payload" || return
+    ditto 'build/ios/iphoneos/Runner.app' "$stage/Payload/Runner.app" || return
+    ditto -c -k --keepParent "$stage/Payload" "$release_dir/DotWar-iOS-unsigned.ipa"
 }
 
 for platform in "${@:-all}"; do
