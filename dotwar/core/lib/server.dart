@@ -38,6 +38,7 @@ class DotWarServer {
   final _rooms = <String, Json>{};
   final _games = <String, Game>{};
   final _sessions = <String, (String, DateTime)>{};
+  final _lastActive = <String, DateTime>{};
   final _rate = <String, List<DateTime>>{};
   Future<void> _writes = Future.value();
   HttpServer? _http;
@@ -162,6 +163,7 @@ class DotWarServer {
       account['id'] as String,
       DateTime.now().add(const Duration(days: 30)),
     );
+    _lastActive[account['id'] as String] = DateTime.now();
     return {'token': token, 'profile': _public(account, private: true)};
   }
 
@@ -356,7 +358,14 @@ class DotWarServer {
     String? token, {
     String? localHistoryOwner,
   }) async {
-    if (route == '/health')
+    if (route == '/health') {
+      if (token != null && token.length == 48) {
+        final session = _sessions[_digest(token)];
+        final now = DateTime.now();
+        if (session != null && session.$2.isAfter(now)) {
+          _lastActive[session.$1] = now;
+        }
+      }
       return {
         'status': 'ok',
         'service': 'DotWar',
@@ -364,6 +373,7 @@ class DotWarServer {
         'lan': lanOnly,
         'turnClock': true,
       };
+    }
     if (route == '/lan/session' && lanOnly) {
       final name = _text(data, 'name', max: 16);
       if (name.isEmpty) throw const ApiError('Укажите никнейм');
@@ -440,6 +450,8 @@ class DotWarServer {
 
     final account = _authenticated(token);
     final me = account['id'] as String;
+    final now = DateTime.now();
+    _lastActive[me] = now;
     if (lanOnly && !route.startsWith('/rooms/'))
       throw const ApiError('Маршрут недоступен', 404);
     switch (route) {
@@ -507,9 +519,15 @@ class DotWarServer {
         }
         return {};
       case '/friends':
+        final onlineSince = now.subtract(const Duration(seconds: 30));
         return {
           'friends': (account['friends'] as List)
-              .map((id) => _public(_accounts[id]!))
+              .map(
+                (id) => {
+                  ..._public(_accounts[id]!),
+                  'online': _lastActive[id]?.isAfter(onlineSince) ?? false,
+                },
+              )
               .toList(),
           'pending': (account['pending'] as List)
               .map((id) => _public(_accounts[id]!))
@@ -734,8 +752,12 @@ class DotWarServer {
     response.headers.set('cache-control', 'no-store');
     final route = request.uri.path;
     try {
+      final auth = request.headers.value('authorization');
+      final token = auth != null && auth.startsWith('Bearer ')
+          ? auth.substring(7)
+          : null;
       if (route == '/health' && request.method == 'GET') {
-        response.write(jsonEncode(await dispatch(route, {}, null)));
+        response.write(jsonEncode(await dispatch(route, {}, token)));
         return;
       }
       if (request.method != 'POST')
@@ -770,10 +792,6 @@ class DotWarServer {
           throw const ApiError('Запрос слишком большой', 413);
       }
       final data = object(jsonDecode(utf8.decode(body.takeBytes())));
-      final authorization = request.headers.value('authorization');
-      final token = authorization != null && authorization.startsWith('Bearer ')
-          ? authorization.substring(7)
-          : null;
       response.write(jsonEncode(await dispatch(route, data, token)));
     } on ApiError catch (e) {
       response.statusCode = e.status;

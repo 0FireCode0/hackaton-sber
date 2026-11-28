@@ -409,7 +409,7 @@ class Session extends ChangeNotifier {
     ]..sort((a, b) => b.$1.compareTo(a.$1));
     return {
       'history': [for (final entry in sorted) entry.$2],
-      if (notice != null) 'notice': notice,
+      'notice': ?notice,
     };
   }
 

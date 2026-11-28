@@ -32,16 +32,35 @@ class Game {
   static const minTurnSeconds = 5;
   static const maxTurnSeconds = 120;
 
-  Game(
+  factory Game(
+    int size,
+    List<String> players, {
+    int active = 0,
+    int turnSeconds = 0,
+    Iterable<int> treasures = const [],
+  }) {
+    if (players.length != 2) {
+      throw const GameRule('Новая партия рассчитана на двух игроков');
+    }
+    return Game._(
+      size,
+      players,
+      active: active,
+      turnSeconds: turnSeconds,
+      treasures: treasures,
+    );
+  }
+
+  Game._(
     this.size,
     List<String> players, {
-    this.active = 0,
-    this.turnSeconds = 0,
-    Iterable<int> treasures = const [],
+    required this.active,
+    required this.turnSeconds,
+    required Iterable<int> treasures,
   }) : players = List.unmodifiable(players),
-      colors = List.filled((size + 1) * (size + 1), 0) {
+       colors = List.filled((size + 1) * (size + 1), 0) {
     if (size < 4 || size > 20 || players.length < 2 || players.length > 3) {
-      throw const GameRule('Выберите поле 4–20 и двух или трёх игроков');
+      throw const GameRule('Недопустимый размер поля или число игроков');
     }
     if (!validTurnSeconds(turnSeconds)) {
       throw const GameRule('Выберите время хода от 5 до 120 секунд');
@@ -50,19 +69,19 @@ class Game {
     restartClock();
   }
 
-  Game.withTreasures(
+  factory Game.withTreasures(
     int size,
     List<String> players, {
     int active = 0,
     int turnSeconds = 0,
     Random? random,
-  }) : this(
-         size,
-         players,
-         active: active,
-         turnSeconds: turnSeconds,
-         treasures: _randomCells(size, random),
-       );
+  }) => Game(
+    size,
+    players,
+    active: active,
+    turnSeconds: turnSeconds,
+    treasures: _randomCells(size, random),
+  );
 
   static Iterable<int> _randomCells(int size, Random? random) sync* {
     final rng = random ?? Random();
@@ -78,7 +97,8 @@ class Game {
       value == 0 || value >= minTurnSeconds && value <= maxTurnSeconds;
 
   factory Game.fromJson(Map<String, dynamic> json) {
-    final game = Game(
+    // Old match records may still contain a third player.
+    final game = Game._(
       json['size'] as int,
       List<String>.from(json['players'] as List),
       active: json['active'] as int,
@@ -654,7 +674,8 @@ class Game {
           final candidate = _findNewCycle(p, scoreTaken: true);
           if (candidate != null &&
               (candidate.gain > bestGain ||
-                  (candidate.gain == bestGain && candidate.taken > bestTaken))) {
+                  (candidate.gain == bestGain &&
+                      candidate.taken > bestTaken))) {
             bestPoint = p;
             bestWall = candidate.wall;
             bestGain = candidate.gain;
@@ -706,7 +727,7 @@ class GameReplay {
 
   void reset() {
     _step = 0;
-    _position = Game(
+    _position = Game._(
       _source.size,
       _source.players,
       active: _source.moves.isEmpty

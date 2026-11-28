@@ -7,6 +7,7 @@ import 'package:dotwar_core/server.dart';
 import 'package:flutter/material.dart';
 
 import 'design.dart';
+import 'desktop.dart';
 import 'replay.dart';
 import 'turn_settings.dart';
 
@@ -257,7 +258,10 @@ class _MatchPageState extends State<MatchPage> {
     _botTimer?.cancel();
     final game = _game;
     final level = _botLevel;
-    if (game == null || level == null || !_botTurn || game.endRequestedBy != null) {
+    if (game == null ||
+        level == null ||
+        !_botTurn ||
+        game.endRequestedBy != null) {
       return;
     }
     final turn = game.moves.length;
@@ -589,7 +593,12 @@ class _MatchPageState extends State<MatchPage> {
             ],
           ),
           if (game.treasures.isNotEmpty)
-            muted(context, 'Клад: 5 кл² · половина: 2 кл²', center: true, size: 12),
+            muted(
+              context,
+              'Клад: 5 кл² · половина: 2 кл²',
+              center: true,
+              size: 12,
+            ),
           if (game.bonusTurn && !game.finished && !_botTurn)
             Text(
               'Дополнительный ход',
@@ -606,7 +615,7 @@ class _MatchPageState extends State<MatchPage> {
       );
     }
 
-    Widget controls() => Column(
+    Widget controls({bool desktop = false}) => Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -671,8 +680,8 @@ class _MatchPageState extends State<MatchPage> {
                 ? 'Можно перенести точку на другое свободное пересечение.'
                 : 'Поставьте точку или начните стену со своей точки.',
             textAlign: TextAlign.center,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+            maxLines: desktop ? null : 2,
+            overflow: desktop ? null : TextOverflow.ellipsis,
             style: TextStyle(color: p.muted, fontSize: 13),
           ),
           const SizedBox(height: 7),
@@ -773,33 +782,68 @@ class _MatchPageState extends State<MatchPage> {
         ],
       ),
       body: SafeArea(
-        top: false,
+        top: true,
         child: LayoutBuilder(
           builder: (context, constraints) {
-            final desktop = constraints.maxWidth >= 800;
-            if (desktop) {
-              return Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1200),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
-                    child: Row(
-                      children: [
-                        Expanded(child: Center(child: board)),
-                        const SizedBox(width: 22),
-                        SizedBox(
-                          width: 275,
+            if (constraints.maxWidth >= desktopBreakpoint) {
+              return DesktopBody(
+                scroll: constraints.maxHeight < 416,
+                child: SizedBox(
+                  height: max(364, constraints.maxHeight - 52),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: DesktopCard(
+                          padding: const EdgeInsets.all(18),
                           child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              scoresPanel(true),
-                              const Spacer(),
-                              _demo ? demoControls() : controls(),
+                              Row(
+                                children: [
+                                  const Expanded(
+                                    child: Text(
+                                      'Игровое поле',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 18,
+                                      ),
+                                    ),
+                                  ),
+                                  muted(context, '${game.size} × ${game.size}'),
+                                ],
+                              ),
+                              const SizedBox(height: 14),
+                              Expanded(child: Center(child: board)),
                             ],
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(width: 20),
+                      SizedBox(
+                        width: (constraints.maxWidth * .31)
+                            .clamp(290, 360)
+                            .toDouble(),
+                        child: SingleChildScrollView(
+                          child: desktopStack([
+                            DesktopCard(
+                              label: 'Счёт партии',
+                              icon: Icons.scoreboard_outlined,
+                              child: scoresPanel(true),
+                            ),
+                            const SizedBox(height: 14),
+                            DesktopCard(
+                              label: game.finished ? 'Результат' : 'Действия',
+                              icon: game.finished
+                                  ? Icons.emoji_events_outlined
+                                  : Icons.touch_app_outlined,
+                              child: _demo
+                                  ? demoControls()
+                                  : controls(desktop: true),
+                            ),
+                          ]),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               );
@@ -841,48 +885,64 @@ class GameBoard extends StatelessWidget {
   final Game game;
   final void Function(int index)? onTap;
   @override
-  Widget build(BuildContext context) => AspectRatio(
-    aspectRatio: 1,
-    child: ClipRRect(
-      borderRadius: BorderRadius.circular(20),
-      child: DecoratedBox(
-        decoration: BoxDecoration(color: Palette.of(context).tile),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final edge = constraints.maxWidth;
-            final inset = min(16.0, edge * .055);
-            final step = (edge - 2 * inset) / game.size;
-            return InteractiveViewer(
-              minScale: 1,
-              maxScale: 3,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapUp: onTap == null
-                    ? null
-                    : (details) {
-                        final x = ((details.localPosition.dx - inset) / step)
-                            .round()
-                            .clamp(0, game.size);
-                        final y = ((details.localPosition.dy - inset) / step)
-                            .round()
-                            .clamp(0, game.size);
-                        onTap!(y * game.stride + x);
-                      },
-                child: CustomPaint(
-                  size: Size.square(edge),
-                  painter: _BoardPainter(
-                    game,
-                    Palette.of(context),
-                    inset,
-                    preview,
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final interactive = constraints.maxWidth >= 800;
+      return AspectRatio(
+        aspectRatio: 1,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(20),
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: Palette.of(context).tile),
+            child: LayoutBuilder(
+              builder: (ctx, inner) {
+                final edge = inner.maxWidth;
+                final inset = min(16.0, edge * .055);
+                final step = (edge - 2 * inset) / game.size;
+                Widget board = MouseRegion(
+                  cursor: onTap == null
+                      ? MouseCursor.defer
+                      : SystemMouseCursors.precise,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapUp: onTap == null
+                        ? null
+                        : (details) {
+                            final x =
+                                ((details.localPosition.dx - inset) / step)
+                                    .round()
+                                    .clamp(0, game.size);
+                            final y =
+                                ((details.localPosition.dy - inset) / step)
+                                    .round()
+                                    .clamp(0, game.size);
+                            onTap!(y * game.stride + x);
+                          },
+                    child: CustomPaint(
+                      size: Size.square(edge),
+                      painter: _BoardPainter(
+                        game,
+                        Palette.of(context),
+                        inset,
+                        preview,
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            );
-          },
+                );
+                if (interactive) {
+                  board = InteractiveViewer(
+                    minScale: 1,
+                    maxScale: 3,
+                    child: board,
+                  );
+                }
+                return board;
+              },
+            ),
+          ),
         ),
-      ),
-    ),
+      );
+    },
   );
 }
 
@@ -1071,7 +1131,8 @@ class _ReportPageState extends State<ReportPage> {
     final atEnd = _turn == game.moves.length;
     final position = atEnd ? game : _replay.position;
     final move = _turn == 0 ? null : game.moves[_turn - 1];
-    final scores = (atEnd ? null : (move?['scores2'] as List?)?.cast<int>()) ??
+    final scores =
+        (atEnd ? null : (move?['scores2'] as List?)?.cast<int>()) ??
         position.scores2;
     final evaluation =
         (atEnd ? null : move?['evaluation'] as List?)
@@ -1105,9 +1166,9 @@ class _ReportPageState extends State<ReportPage> {
           const SizedBox(height: 12),
           ActionButton(
             'Воспроизвести партию',
-            () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => ReplayPage(game)),
-            ),
+            () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => ReplayPage(game))),
             icon: Icons.play_arrow_rounded,
             height: 46,
           ),

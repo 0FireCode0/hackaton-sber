@@ -100,8 +100,6 @@ void main() {
       ..loading = false
       ..profile = {'name': 'Рома'};
     await tester.pumpWidget(DotWarApp(session));
-    await tester.tap(find.text('Играть'));
-    await tester.pumpAndSettle();
     await tester.tap(find.text('На одном устройстве'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Начать игру'));
@@ -154,7 +152,7 @@ void main() {
   testWidgets('a timed turn discards a draft and passes to the next player', (
     tester,
   ) async {
-    final game = Game(4, ['Первый', 'Второй', 'Третий'], turnSeconds: 30);
+    final game = Game(4, ['Первый', 'Второй'], turnSeconds: 30);
     await tester.pumpWidget(
       MaterialApp(home: MatchPage.local(game, mode: 'Матч', record: null)),
     );
@@ -270,7 +268,12 @@ void main() {
       ..profile = object(credentials['profile']);
     await tester.pumpWidget(MaterialApp(home: FriendsPage(session)));
     await tester.pumpAndSettle();
-    final field = find.byType(TextField);
+    await tester.tap(find.byTooltip('Добавить в друзья'));
+    await tester.pumpAndSettle();
+    final field = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextField),
+    );
     expect(field, findsOneWidget);
     await tester.enterText(field, 'ABCD1234');
     expect(find.text('ABCD1234'), findsOneWidget);
@@ -304,18 +307,30 @@ void main() {
 
     await tester.pumpWidget(screen(sender));
     await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Добавить в друзья'));
+    await tester.pumpAndSettle();
     final id = (recipient.profile!['id'] as String).toLowerCase();
-    await tester.enterText(find.byType(TextField), 'ID: $id');
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'ID: $id',
+    );
     await tester.tap(find.text('Найти по ID'));
     await tester.pumpAndSettle();
     expect(find.text('Второй'), findsOneWidget);
     await tester.tap(find.text('Отправить запрос'));
     await tester.pumpAndSettle();
     expect(find.text('Запрос отправлен. Ожидает ответа.'), findsOneWidget);
+    await tester.tap(find.text('Закрыть'));
+    await tester.pumpAndSettle();
 
     await tester.pumpWidget(screen(recipient));
     await tester.pumpAndSettle();
     expect(find.text('Запросы в друзья'), findsOneWidget);
+    await tester.ensureVisible(find.byTooltip('Отклонить'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Отклонить'));
     await tester.pumpAndSettle();
     expect((await recipient.client.call('/friends'))['pending'], isEmpty);
@@ -324,10 +339,19 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     expect(find.text('Запросы в друзья'), findsOneWidget);
+    await tester.ensureVisible(find.byTooltip('Принять'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Принять'));
     await tester.pumpAndSettle();
     expect(find.text('Запросы в друзья'), findsNothing);
-    expect(find.text('Первый'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'Первый');
+    await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Text && widget.data == 'Первый',
+      ),
+      findsOneWidget,
+    );
     expect((await sender.client.call('/friends'))['friends'], hasLength(1));
     expect(tester.takeException(), isNull);
   });

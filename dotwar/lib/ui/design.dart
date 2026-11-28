@@ -38,6 +38,34 @@ class Palette {
       scaffoldBackgroundColor: bg,
       dividerColor: line,
       splashFactory: InkRipple.splashFactory,
+      switchTheme: SwitchThemeData(
+        overlayColor: const WidgetStateProperty.fromMap({
+          WidgetState.pressed: null,
+          WidgetState.hovered: Colors.transparent,
+          WidgetState.any: null,
+        }),
+        thumbColor: dark
+            ? null
+            : WidgetStateProperty.fromMap({
+                WidgetState.disabled: null,
+                WidgetState.selected: Colors.white,
+                WidgetState.any: ink,
+              }),
+        trackColor: dark
+            ? null
+            : WidgetStateProperty.fromMap({
+                WidgetState.disabled: null,
+                WidgetState.selected: red,
+                WidgetState.any: tile,
+              }),
+        trackOutlineColor: dark
+            ? null
+            : WidgetStateProperty.fromMap({
+                WidgetState.disabled | WidgetState.selected: null,
+                WidgetState.any: muted,
+              }),
+        trackOutlineWidth: dark ? null : const WidgetStatePropertyAll(1),
+      ),
       floatingActionButtonTheme: FloatingActionButtonThemeData(
         backgroundColor: red,
         foregroundColor: Colors.white,
@@ -284,137 +312,51 @@ class PageBody extends StatelessWidget {
     this.fill = true,
     this.top = 0,
     this.bottom = 20,
-    this.desktopAside,
   });
+
   final List<Widget> children;
   final double maxWidth, top, bottom;
   final bool fill;
-  final Widget? desktopAside;
-  @override
-  Widget build(BuildContext context) => SafeArea(
-    child: LayoutBuilder(
-      builder: (context, constraints) {
-        final desktop = desktopAside != null && constraints.maxWidth >= 800;
-        final content = Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: maxWidth),
-            child: ScrollConfiguration(
-              behavior: ScrollConfiguration.of(
-                context,
-              ).copyWith(scrollbars: false),
-              child: CustomScrollView(
-                slivers: [
-                  SliverPadding(
-                    padding: EdgeInsets.fromLTRB(
-                      desktop ? 24 : 18,
-                      top,
-                      desktop ? 24 : 18,
-                      bottom,
-                    ),
-                    sliver: fill
-                        ? SliverFillRemaining(
-                            hasScrollBody: false,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: children,
-                            ),
-                          )
-                        : SliverList.list(children: children),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-        if (!desktop) return content;
-        final p = Palette.of(context);
-        return Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1100),
-            child: Material(
-              color: Colors.transparent,
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(28),
-                  border: Border.all(color: p.line, width: 1.2),
-                  gradient: p.dark
-                      ? LinearGradient(
-                          colors: [
-                            p.bg.withValues(alpha: .95),
-                            p.bg.withValues(alpha: .7),
-                          ],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        )
-                      : LinearGradient(
-                          colors: [
-                            p.tile.withValues(alpha: .5),
-                            p.bg.withValues(alpha: .9),
-                          ],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 340,
-                      decoration: BoxDecoration(
-                        color: p.dark
-                            ? p.bg.withValues(alpha: .35)
-                            : p.tile.withValues(alpha: .7),
-                        borderRadius: const BorderRadius.only(
-                          topLeft: Radius.circular(28),
-                          bottomLeft: Radius.circular(28),
-                        ),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(28),
-                        child: Center(child: desktopAside!),
-                      ),
-                    ),
-                    VerticalDivider(width: 1, thickness: 1, color: p.line),
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 8),
-                        child: content,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    ),
-  );
-}
 
-class BrandShowcase extends StatelessWidget {
-  const BrandShowcase({super.key});
   @override
-  Widget build(BuildContext context) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Mark(size: 142),
-          const SizedBox(height: 24),
-          title('Твой ход.\nТвоя территория.', fontSize: 42),
-          const SizedBox(height: 14),
-          muted(
-            context,
-            'Захватывайте территории и играйте с друзьями',
-            center: true,
-            size: 17,
+  Widget build(BuildContext context) {
+    final padding = EdgeInsets.fromLTRB(18, top, 18, bottom);
+    return SafeArea(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: ScrollConfiguration(
+            behavior: ScrollConfiguration.of(
+              context,
+            ).copyWith(scrollbars: false),
+            child: CustomScrollView(
+              primary: false,
+              physics: const ClampingScrollPhysics(),
+              slivers: [
+                if (fill)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Padding(
+                      padding: padding,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: children,
+                      ),
+                    ),
+                  )
+                else
+                  SliverPadding(
+                    padding: padding,
+                    sliver: SliverList.list(children: children),
+                  ),
+              ],
+            ),
           ),
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 Widget title(String value, {double fontSize = 29}) => Text(
@@ -560,3 +502,130 @@ String dateLabel(String value) {
 
 double headerInset(BuildContext context) =>
     math.max(25, math.min(48, MediaQuery.sizeOf(context).height * .057));
+
+class GameDock extends StatelessWidget {
+  const GameDock({super.key, required this.selected, required this.onChanged});
+
+  final int selected;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+      child: Center(
+        heightFactor: 1,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 540),
+          child: Container(
+            padding: const EdgeInsets.all(7),
+            decoration: BoxDecoration(
+              color: p.bg,
+              borderRadius: BorderRadius.circular(28),
+              border: Border.all(color: p.line),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: p.dark ? .22 : .07),
+                  blurRadius: 24,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _item(p, 0, Icons.person_outline_rounded, 'Профиль'),
+                ),
+                Expanded(
+                  child: _item(p, 1, Icons.people_outline_rounded, 'Контакты'),
+                ),
+                Expanded(flex: 2, child: _play(p)),
+                Expanded(
+                  child: _item(p, 3, Icons.emoji_events_outlined, 'Рейтинг'),
+                ),
+                Expanded(
+                  child: _item(p, 4, Icons.settings_outlined, 'Настройки'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _item(Palette p, int index, IconData icon, String label) {
+    final active = selected == index;
+    final color = active ? p.red : p.muted;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: () => onChanged(index),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          height: 62,
+          decoration: BoxDecoration(
+            color: active ? p.red.withValues(alpha: .09) : Colors.transparent,
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, color: color, size: 24),
+              const SizedBox(height: 5),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 10,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _play(Palette p) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Material(
+        color: p.red,
+        borderRadius: BorderRadius.circular(21),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => onChanged(2),
+          child: const SizedBox(
+            height: 66,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.play_arrow_rounded, color: Colors.white, size: 30),
+                SizedBox(height: 2),
+                Text(
+                  'Играть',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
